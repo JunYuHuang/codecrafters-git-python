@@ -175,3 +175,8 @@ cython_debug/
 
 # Test Git repos
 test_git_repo/
+test/
+test_clone_repo/
+
+# Custom ignores
+notes/template.md

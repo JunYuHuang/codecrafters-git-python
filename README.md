@@ -78,4 +78,7 @@ python app/main.py hash-object -w {path_to_file}
 python app/main.py ls-tree [--name-only] {tree_sha_hash}
 python app/main.py write-tree
 python app/main.py commit-tree {tree_sha} [-p {commit_sha}] -m "{message}"
+
+# WIP:
+python app/main.py clone {Github_repo_URL} {some_local_dir}
 ```

@@ -67,7 +67,7 @@ git push origin master
     - notes
         - check my `codecrafters-docker-python` repo
             - for how I made HTTP requests to an HTTP API endpoint
-        - check my `codecrafters-sqlite-python` repo
+        - check my `codecrafters-git-python` repo
             - to copy and modify (if needed) my variable-length (varint) integer bytes parser function
 - PEDAC: Examples
     - TODO

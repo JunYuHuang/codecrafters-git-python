@@ -69,6 +69,7 @@ git push origin master
             - for how I made HTTP requests to an HTTP API endpoint
         - check my `codecrafters-git-python` repo
             - to copy and modify (if needed) my variable-length (varint) integer bytes parser function
+                - modify to use bitwise operators for parsing individual bits in each byte
 - PEDAC: Examples
     - TODO
 - PEDAC: Data Structures And Algorithms

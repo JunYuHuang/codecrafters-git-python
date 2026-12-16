@@ -17,6 +17,7 @@ def entry_mode(dir_or_file: str) -> int:
         return 120000
     return 100755 if os.access(dir_or_file, os.X_OK) else 100644
 
+# TODO: update paths to not depend on (the program's) current working directory
 def create_blob_object(file_path: str) -> dict:
     # Create Git blob object and compress it
     file_fd = open(file_path, "rb")
@@ -59,6 +60,7 @@ def dir_contents(dir_path: str) -> list:
         
     return sorted(filter(is_valid_entry, os.listdir(dir_path)))
 
+# TODO: update paths to not depend on (the program's) current working directory
 def write_tree_object(dir_path: str) -> dict:
     contents = dir_contents(dir_path)
     if len(contents) == 0:
@@ -104,7 +106,9 @@ def does_object_exist(sha1_hash: str, object_type: str = "") -> bool:
     # `sha1_hash` should be a 40-char SHA-1 hexadecimal hash string
     if len(sha1_hash) != 40:
         return False
-    object_path = f".git{os.sep}objects{os.sep}{sha1_hash[:2]}{os.sep}{sha1_hash[2:]}"
+    object_path = (
+        f".git{os.sep}objects{os.sep}{sha1_hash[:2]}{os.sep}{sha1_hash[2:]}"
+    )
     if not os.path.exists(object_path):
         return False
     if object_type == "":
@@ -112,7 +116,9 @@ def does_object_exist(sha1_hash: str, object_type: str = "") -> bool:
     object_fd = open(object_path, "rb")
     object_contents_uncompressed_bytes = zlib.decompress(object_fd.read())
     object_fd.close()
-    return object_type.encode() == object_contents_uncompressed_bytes[:len(object_type)]
+    return object_type.encode() == (
+        object_contents_uncompressed_bytes[:len(object_type)]
+    )
 
 def create_commit_object(tree_sha: str, message: str, commit_sha: str = "") -> str:
     # Create Git commit object contents
@@ -145,6 +151,81 @@ def create_commit_object(tree_sha: str, message: str, commit_sha: str = "") -> s
 
     return new_commit_sha
 
+# TODO: to implement and test (optional)
+# TODO: creates all (nested) directories in `dir_path` as needed
+def create_dir_path(dir_path: str) -> bool:
+    return False
+
+# TODO: to implement and test
+def parse_object(object_sha: str) -> dict:
+    if not does_object_exist(object_sha):
+        print(
+            "[Error]: Failed to parse object from non-existent object hash" +
+            f"'{blob_sha}'"
+        )
+        return {}
+    object_path: str = (
+        f".{os.sep}.git{os.sep}objects{os.sep}" +
+        f"{object_sha[:2]}{os.sep}{object_sha[2:]}"
+    )
+    object_compressed_fd = open(object_path, "rb")
+    object_uncompressed_bytes = zlib.decompress(object_compressed_fd.read())
+    object_compressed_fd.close()
+
+    return {
+        "type": "TODO"
+    }
+
+# TODO: to implement and test
+# TODO: overwrite file if it exists already
+def create_file_from(blob_sha: str, target_dir: str = ".", name: str) -> dict:
+    if not does_object_exist(blob_sha, "blob"):
+        print(
+            "[Error]: Failed to create file from non-existent blob hash" +
+            f"'{blob_sha}'"
+        )
+        return {}
+    if not os.path.exists(target_dir):
+        os.mkdir(target_dir)
+    blob_dict: dict = parse_object(blob_sha)
+    file_path: str = f"{target_dir}{os.sep}{name}"
+    file_fd = open(file_path, "wb")
+    file_fd.write(blob_dict["body"])
+
+    # TODO: apply correct file permissions to file
+
+    file_fd.close()
+
+    return {
+        "size": blob_dict["size"],
+        "path": file_path
+    }
+
+# TODO: to implement and test
+# TODO: overwrite dir if it exists already
+def create_dir_from(tree_sha: str, target_dir: str = ".", name: str) -> dict:
+    if not does_object_exist(blob_sha, "tree"):
+        print(
+            "[Error]: Failed to create directory from non-existent tree hash" +
+            f"'{tree_sha}'"
+        )
+        return {}
+    if not os.path.exists(target_dir):
+        os.mkdir(target_dir)
+    tree_dict: dict = parse_object(tree_sha)
+    dir_path: str = f"{target_dir}{os.sep}{name}"
+    if not os.path.exists(dir_path):
+        os.mkdir(dir_path)
+
+    return {
+        "size": tree_dict["size"],
+        "path": dir_path
+    }
+
+# TODO: to implement and test
+def checkout_empty(commit_sha: str) -> dict:
+    return {}
+
 def main():
     # print("Logs from your program will appear here!", file=sys.stderr)
     command = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -156,22 +237,28 @@ def main():
         with open(".git/HEAD", "w") as f:
             f.write("ref: refs/heads/main\n")
         print("Initialized git directory")
+    # TODO: move logic in `cat-file` command into a helper function
+    # TODO: make helper function binary-safe; don't assume blob content is all 
+    # UTF-8 encoded
+    # TODO: update paths to not depend on (the program's) current working directory?
     elif command == "cat-file":
         if len(sys.argv) != 4 or sys.argv[2] != "-p" or len(sys.argv[3]) != 40:
             print("[Error] Usage: cat-file -p <blob_sha>")
             return
         blob_sha = sys.argv[3]
-        blob_path = f".{os.sep}.git{os.sep}objects{os.sep}{blob_sha[:2]}{os.sep}{blob_sha[2:]}"
+        blob_path = (
+            f".{os.sep}.git{os.sep}objects{os.sep}" +
+            f"{blob_sha[:2]}{os.sep}{blob_sha[2:]}"
+        )
         if not os.path.exists(blob_path):
             print(f"[Error] Blob does not exist at '{blob_path}'")
             return
         blob_compressed_fd = open(blob_path, "rb")
         blob_uncompressed_bytes = zlib.decompress(blob_compressed_fd.read())
-        blob_uncompressed_str = blob_uncompressed_bytes.decode()
-        blob_compressed_fd.close()
-        null_pos = blob_uncompressed_str.find("\0")
 
-        print(blob_uncompressed_str[null_pos + 1:], end="")
+        null_pos = blob_uncompressed_bytes.find(b'\0')
+        blob_compressed_fd.close()
+        print(blob_uncompressed_bytes[null_pos + 1:].decode(), end="")
     elif command == "hash-object":
         if len(sys.argv) != 4 or sys.argv[2] != "-w" or len(sys.argv[3]) < 1:
             print("[Error] Usage: hash-object -w <file>")
@@ -189,7 +276,10 @@ def main():
             print("[Error] Usage: ls-tree [--name-only] <tree_sha>")
             return
         tree_sha = sys.argv[-1]
-        tree_path = f".{os.sep}.git{os.sep}objects{os.sep}{tree_sha[:2]}{os.sep}{tree_sha[2:]}"
+        tree_path = (
+            f".{os.sep}.git{os.sep}objects{os.sep}" +
+            f"{tree_sha[:2]}{os.sep}{tree_sha[2:]}"
+        )
         if not os.path.exists(tree_path):
             print(f"[Error] Tree object with hash '{tree_sha}' does not exist")
             return
@@ -233,7 +323,10 @@ def main():
         print(tree_obj["hashlib_sha1_obj"].hexdigest())
     elif command == "commit-tree":
         argv_len = len(sys.argv)
-        proper_use = "[Error] Usage: commit-tree <tree_sha> [-p <commit_sha>] -m \"<message>\""
+        proper_use = (
+            "[Error] Usage: commit-tree <tree_sha> " +
+            "[-p <commit_sha>] -m \"<message>\""
+        )
         if argv_len != 5 and argv_len != 7:
             print(proper_use)
             print("[Error] Invalid number of arguments passed")
@@ -244,7 +337,10 @@ def main():
             return
         if len(sys.argv[-1]) < 1:
             print(proper_use)
-            print("[Error] Commit message must enclosed by double quotes and not empty")
+            print(
+                "[Error] Commit message must enclosed by double " +
+                "quotes and not be empty"
+            )
             print(f"Commit message: '{sys.argv[-1]}'")
             return
         if not does_object_exist(sys.argv[2], "tree"):

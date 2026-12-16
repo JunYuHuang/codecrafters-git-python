@@ -73,12 +73,15 @@ git push origin master
             ```
             blob <size>\0<content>
             ```
+            - doesn't store its (the blog's) original file name
         - tree (after Zlib decompression):
             ```
             tree <size>\0
             <mode> <name>\0<20_byte_sha>
             <mode> <name>\0<20_byte_sha>
             ```
+            - doesn't store its (the tree's) original dir / folder name
+            - stores its direct children's (folder or file) names
         - commit (before Zlib compression):
             ```
             commit <size>\0tree <tree_sha>
@@ -97,6 +100,7 @@ git push origin master
         - `create_blob_object(file_path: string) -> hashmap`
         - `create_commit_object(tree_sha1: string, message: string, commit_sha1: string) -> string`
         - `ls-tree` command logic (for parsing entries in a tree object)
+        - `cat-file` command logic (for reading / parsing a blob object)
     - new helper functions:
         - `create_file_from(blob_hash: string) -> void | boolean | hashmap`
             - TODO

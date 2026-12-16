@@ -156,7 +156,7 @@ def create_commit_object(tree_sha: str, message: str, commit_sha: str = "") -> s
 def create_dir_path(dir_path: str) -> bool:
     return False
 
-# TODO: to implement and test
+# TODO: to test
 def parse_object(object_sha: str) -> dict:
     if not does_object_exist(object_sha):
         print(
@@ -171,14 +171,32 @@ def parse_object(object_sha: str) -> dict:
     object_compressed_fd = open(object_path, "rb")
     object_uncompressed_bytes = zlib.decompress(object_compressed_fd.read())
     object_compressed_fd.close()
+    first_space_pos = object_uncompressed_bytes.find(b' ')
+    first_null_pos = object_uncompressed_bytes.find(b'\0')
 
     return {
-        "type": "TODO"
+        "type": object_uncompressed_bytes[:first_space_pos].decode(),
+        "size": object_uncompressed_bytes[first_space_pos + 1:first_null_pos].decode(),
+        "body": object_uncompressed_bytes[first_null_pos + 1:]
     }
 
 # TODO: to implement and test
 # TODO: overwrite file if it exists already
-def create_file_from(blob_sha: str, target_dir: str = ".", name: str) -> dict:
+def create_file_from(params: dict) -> dict:
+    if (
+        ("blob_sha" not in params) or
+        type(params["blob_sha"]) != str or
+        ("name" not in params) or
+        type(params["name"]) != str or
+        ("target_dir" not in params) or
+        type(params["target_dir"]) != str
+    ):
+        print(
+            "[Error]: Failed to create file missing 1+ params from list:" +
+            " 'blob_sha', 'name', 'target_dir'"
+        )
+        return
+
     if not does_object_exist(blob_sha, "blob"):
         print(
             "[Error]: Failed to create file from non-existent blob hash" +
@@ -357,6 +375,23 @@ def main():
         )
 
         print(new_commit_sha)
+    # TODO: command used only for testing; remove it once it's not needed
+    elif command == "checkout-empty":
+        passed_args_count = len(sys.argv)
+        if passed_args_count != 3:
+            print("[Error] Usage: checkout-empty <commit_sha>")
+            return
+        commit_sha = sys.argv[-1]
+        commit_path = (
+            f".{os.sep}.git{os.sep}objects{os.sep}" +
+            f"{commit_sha[:2]}{os.sep}{commit_sha[2:]}"
+        )
+        if not os.path.exists(commit_path):
+            print(f"[Error] Object with hash '{commit_sha}' does not exist")
+            return
+
+        object_dict = parse_object(commit_sha)
+        print(f"Parsed Git object:\n{object_dict}")
     else:
         raise RuntimeError(f"Unknown command #{command}")
 

@@ -86,7 +86,6 @@ To keep things simple:
 
 The tester will verify your changes by reading the commit object from the `.git` directory using the `git show` command.
 
-
 ## Notes
 
 - The author and committer lines are usually the same for simple commits. You can hardcode values like `John Doe <john@example.com> 1234567890 +0000`.

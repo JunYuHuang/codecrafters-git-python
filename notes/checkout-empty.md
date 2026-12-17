@@ -92,7 +92,7 @@ git push origin master
             <commit message>
             ```
 - PEDAC: Examples
-    - TODO
+    - TODO: add examples of previous command examples
 - PEDAC: Data Structures And Algorithms
     - existing helper functions and code snippets (to use, update, or reference):
         - `does_object_exist(sha1_hash: string, object_type: string) -> boolean`

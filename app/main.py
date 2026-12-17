@@ -156,7 +156,6 @@ def create_commit_object(tree_sha: str, message: str, commit_sha: str = "") -> s
 def create_dir_path(dir_path: str) -> bool:
     return False
 
-# TODO: to test
 def parse_object(object_sha: str) -> dict:
     if not does_object_exist(object_sha):
         print(
@@ -190,29 +189,33 @@ def create_file_from(params: dict) -> dict:
         type(params["name"]) != str or
         ("target_dir" not in params) or
         type(params["target_dir"]) != str
+        ("mode_permissions" not in params) or
+        type(params["mode_permissions"]) != bytes
     ):
         print(
             "[Error]: Failed to create file missing 1+ params from list:" +
-            " 'blob_sha', 'name', 'target_dir'"
+            " 'blob_sha', 'name', 'target_dir', 'mode_permissions'"
         )
         return
 
-    if not does_object_exist(blob_sha, "blob"):
+    if not does_object_exist(params["blob_sha"], "blob"):
         print(
             "[Error]: Failed to create file from non-existent blob hash" +
-            f"'{blob_sha}'"
+            f"'{params["blob_sha"]}'"
         )
         return {}
-    if not os.path.exists(target_dir):
-        os.mkdir(target_dir)
-    blob_dict: dict = parse_object(blob_sha)
-    file_path: str = f"{target_dir}{os.sep}{name}"
+    if not os.path.exists(params["target_dir"]):
+        os.mkdir(params["target_dir"])
+    blob_dict: dict = parse_object(params["blob_sha"])
+    file_path: str = f"{params["target_dir"]}{os.sep}{params["name"]}"
     file_fd = open(file_path, "wb")
     file_fd.write(blob_dict["body"])
-
-    # TODO: apply correct file permissions to file
-
     file_fd.close()
+
+    if params["mode_permissions"] == b'100644':
+        os.chmod(file_path, 0o644)
+    elif params["mode_permissions"] == b'100755':
+        os.chmod(file_path, 0o755)
 
     return {
         "size": blob_dict["size"],
@@ -221,7 +224,22 @@ def create_file_from(params: dict) -> dict:
 
 # TODO: to implement and test
 # TODO: overwrite dir if it exists already
-def create_dir_from(tree_sha: str, target_dir: str = ".", name: str) -> dict:
+def create_dir_from(params: dict) -> dict:
+    # tree_sha: str, target_dir: str = ".", name: str
+    if (
+        ("tree_sha" not in params) or
+        type(params["tree_sha"]) != str or
+        ("name" not in params) or
+        type(params["name"]) != str or
+        ("target_dir" not in params) or
+        type(params["target_dir"]) != str
+    ):
+        print(
+            "[Error]: Failed to create file missing 1+ params from list:" +
+            " 'tree_sha', 'name', 'target_dir'"
+        )
+        return
+
     if not does_object_exist(blob_sha, "tree"):
         print(
             "[Error]: Failed to create directory from non-existent tree hash" +
@@ -255,9 +273,6 @@ def main():
         with open(".git/HEAD", "w") as f:
             f.write("ref: refs/heads/main\n")
         print("Initialized git directory")
-    # TODO: move logic in `cat-file` command into a helper function
-    # TODO: make helper function binary-safe; don't assume blob content is all 
-    # UTF-8 encoded
     # TODO: update paths to not depend on (the program's) current working directory?
     elif command == "cat-file":
         if len(sys.argv) != 4 or sys.argv[2] != "-p" or len(sys.argv[3]) != 40:
@@ -271,12 +286,8 @@ def main():
         if not os.path.exists(blob_path):
             print(f"[Error] Blob does not exist at '{blob_path}'")
             return
-        blob_compressed_fd = open(blob_path, "rb")
-        blob_uncompressed_bytes = zlib.decompress(blob_compressed_fd.read())
-
-        null_pos = blob_uncompressed_bytes.find(b'\0')
-        blob_compressed_fd.close()
-        print(blob_uncompressed_bytes[null_pos + 1:].decode(), end="")
+        blob_dict = parse_object(blob_sha)
+        print(blob_dict["body"].decode(), end="")
     elif command == "hash-object":
         if len(sys.argv) != 4 or sys.argv[2] != "-w" or len(sys.argv[3]) < 1:
             print("[Error] Usage: hash-object -w <file>")

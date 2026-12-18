@@ -175,6 +175,7 @@ cython_debug/
 
 # Test Git repos
 test_git_repo/
+test_git_repo_copy/
 test/
 test_clone_repo/
 

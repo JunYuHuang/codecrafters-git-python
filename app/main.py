@@ -151,11 +151,6 @@ def create_commit_object(tree_sha: str, message: str, commit_sha: str = "") -> s
 
     return new_commit_sha
 
-# TODO: to implement and test (optional)
-# TODO: creates all (nested) directories in `dir_path` as needed
-def create_dir_path(dir_path: str) -> bool:
-    return False
-
 def parse_object(object_sha: str) -> dict:
     if not does_object_exist(object_sha):
         print(
@@ -179,8 +174,6 @@ def parse_object(object_sha: str) -> dict:
         "body": object_uncompressed_bytes[first_null_pos + 1:]
     }
 
-# TODO: to implement and test
-# TODO: overwrite file if it exists already
 def create_file_from(params: dict) -> dict:
     if (
         ("blob_sha" not in params) or
@@ -188,7 +181,7 @@ def create_file_from(params: dict) -> dict:
         ("name" not in params) or
         type(params["name"]) != str or
         ("target_dir" not in params) or
-        type(params["target_dir"]) != str
+        type(params["target_dir"]) != str or
         ("mode_permissions" not in params) or
         type(params["mode_permissions"]) != bytes
     ):
@@ -200,18 +193,19 @@ def create_file_from(params: dict) -> dict:
 
     if not does_object_exist(params["blob_sha"], "blob"):
         print(
-            "[Error]: Failed to create file from non-existent blob hash" +
+            "[Error]: Failed to create file from non-existent blob hash " +
             f"'{params["blob_sha"]}'"
         )
         return {}
     if not os.path.exists(params["target_dir"]):
-        os.mkdir(params["target_dir"])
+        os.makedirs(params["target_dir"])
     blob_dict: dict = parse_object(params["blob_sha"])
     file_path: str = f"{params["target_dir"]}{os.sep}{params["name"]}"
     file_fd = open(file_path, "wb")
     file_fd.write(blob_dict["body"])
     file_fd.close()
 
+    # TODO: verify if Unix mode permissions are applied to created file
     if params["mode_permissions"] == b'100644':
         os.chmod(file_path, 0o644)
     elif params["mode_permissions"] == b'100755':
@@ -222,10 +216,8 @@ def create_file_from(params: dict) -> dict:
         "path": file_path
     }
 
-# TODO: to implement and test
-# TODO: overwrite dir if it exists already
+# TODO: rework to call itself and `create_file_from` recursively
 def create_dir_from(params: dict) -> dict:
-    # tree_sha: str, target_dir: str = ".", name: str
     if (
         ("tree_sha" not in params) or
         type(params["tree_sha"]) != str or
@@ -240,18 +232,18 @@ def create_dir_from(params: dict) -> dict:
         )
         return
 
-    if not does_object_exist(blob_sha, "tree"):
+    if not does_object_exist(params["tree_sha"], "tree"):
         print(
-            "[Error]: Failed to create directory from non-existent tree hash" +
-            f"'{tree_sha}'"
+            "[Error]: Failed to create directory from non-existent tree hash " +
+            f"'{params["tree_sha"]}'"
         )
         return {}
-    if not os.path.exists(target_dir):
-        os.mkdir(target_dir)
-    tree_dict: dict = parse_object(tree_sha)
-    dir_path: str = f"{target_dir}{os.sep}{name}"
+    if not os.path.exists(params["target_dir"]):
+        os.makedirs(params["target_dir"])
+    tree_dict: dict = parse_object(params["tree_sha"])
+    dir_path: str = f"{params["target_dir"]}{os.sep}{params["name"]}"
     if not os.path.exists(dir_path):
-        os.mkdir(dir_path)
+        os.makedirs(dir_path)
 
     return {
         "size": tree_dict["size"],
@@ -260,10 +252,29 @@ def create_dir_from(params: dict) -> dict:
 
 # TODO: to implement and test
 def checkout_empty(commit_sha: str) -> dict:
-    return {}
+    if not does_object_exist(commit_sha, "commit"):
+        print(
+            "[Error]: Failed to checkout from non-existent commit hash " +
+            f"'{commit_sha}'"
+        )
+        return {}
+    
+    commit_dict = parse_object(commit_sha)
+    root_tree_hash_start_pos = commit_dict["body"].find(b' ') + 1
+    root_tree_hash_end_pos = commit_dict["body"].find(b'\n') - 1
+    root_tree_hash: str = commit_dict["body"][
+        root_tree_hash_start_pos:root_tree_hash_end_pos + 1
+    ].decode()
+    root_tree_dict = parse_object(root_tree_hash)
+
+    # TODO
+    tree_entries = []
+
+    return {
+        "root_tree_hash": root_tree_hash
+    }
 
 def main():
-    # print("Logs from your program will appear here!", file=sys.stderr)
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "init":
         dirs = [".git", ".git/objects", ".git/refs"]
@@ -403,6 +414,32 @@ def main():
 
         object_dict = parse_object(commit_sha)
         print(f"Parsed Git object:\n{object_dict}")
+
+        # OK: Test file recreation from blob object 
+        # if does_object_exist(commit_sha, "blob"):
+        #     blob_params = {
+        #         "blob_sha": commit_sha,
+        #         "name": "test.txt",
+        #         "target_dir": "./folder",
+        #         "mode_permissions": b'100755'
+        #     }
+        #     file_dict = create_file_from(blob_params)
+        #     print(f"Created file:\n{file_dict}")
+
+        # OK: test folder recreation from tree object:
+        # if does_object_exist(commit_sha, "tree"):
+        #     tree_params = {
+        #         "tree_sha": commit_sha,
+        #         "name": "test_folder",
+        #         "target_dir": "./folder"
+        #     }
+        #     dir_dict = create_dir_from(tree_params)
+        #     print(f"Created dir:\n{dir_dict}")
+
+        # TODO: test `checkout_empty()`
+        checkout_res: dict = checkout_empty(commit_sha)
+        print(f"Root tree object hash in commit sha:\n{checkout_res}")
+
     else:
         raise RuntimeError(f"Unknown command #{command}")
 

@@ -341,55 +341,25 @@ def main():
 
         file_dict = create_blob_object(file)
         print(file_dict["hashlib_sha1_obj"].hexdigest())
-    # TODO: rework to use `tree_contents()`
     elif command == "ls-tree":
         passed_args_count = len(sys.argv)
         if not (3 <= passed_args_count <= 4):
             print("[Error] Usage: ls-tree [--name-only] <tree_sha>")
             return
         tree_sha = sys.argv[-1]
-        tree_path = (
-            f".{os.sep}.git{os.sep}objects{os.sep}" +
-            f"{tree_sha[:2]}{os.sep}{tree_sha[2:]}"
-        )
-        if not os.path.exists(tree_path):
-            print(f"[Error] Tree object with hash '{tree_sha}' does not exist")
+        tree_entries: list[dict] = tree_contents(tree_sha)
+        if not tree_contents:
             return
         is_name_only = (len(sys.argv) == 4 and sys.argv[2] == "--name-only")
 
-        # Read tree object contents
-        tree_compressed_fd = open(tree_path, "rb")
-        tree_uncompressed_bytes = zlib.decompress(tree_compressed_fd.read())
-        tree_compressed_fd.close()
-        
-        # Traverse tree object contents
-        pos = tree_uncompressed_bytes.find(b"\0") + 1
-        max_pos = len(tree_uncompressed_bytes)
-
-        while pos < max_pos:
-            # Get Git object Unix mode and object type
-            is_dir_mode = tree_uncompressed_bytes[pos:pos + 5] == b'40000'
-            mode = "040000"
-            if not is_dir_mode:
-                mode = tree_uncompressed_bytes[pos:pos + 6].decode()
-            object_type = "tree" if is_dir_mode else "blob"
-
-            # Get Git object name
-            pos += 5 if is_dir_mode else 6
-            name_start_pos = pos + 1
-            null_pos = tree_uncompressed_bytes.find(b"\0", name_start_pos)
-            object_name = tree_uncompressed_bytes[name_start_pos:null_pos].decode()
-
-            # Get Git object SHA1 hash
-            object_hash = tree_uncompressed_bytes[null_pos + 1:null_pos + 21].hex()
-
+        for entry in tree_entries:
             if is_name_only:
-                print(object_name)
+                print(entry["name"])
             else:
-                print(f"{mode} {object_type} {object_hash}    {object_name}")
-
-            pos = null_pos
-            pos += 21
+                print(
+                    f"{entry["mode"]:06d}" +
+                    f" {entry["type"]} {entry["sha"]}    {entry["name"]}"
+                )
     elif command == "write-tree":
         tree_obj = write_tree_object(".")
         print(tree_obj["hashlib_sha1_obj"].hexdigest())

@@ -189,7 +189,7 @@ def create_file_from(params: dict) -> dict:
             "[Error]: Failed to create file missing 1+ params from list:" +
             " 'blob_sha', 'name', 'target_dir', 'mode_permissions'"
         )
-        return
+        return {}
 
     if not does_object_exist(params["blob_sha"], "blob"):
         print(
@@ -216,21 +216,55 @@ def create_file_from(params: dict) -> dict:
         "path": file_path
     }
 
-# TODO: rework to call itself and `create_file_from` recursively
-def create_dir_from(params: dict) -> dict:
+def tree_contents(tree_sha: str) -> list:
+    if not does_object_exist(tree_sha, "tree"):
+        print(
+            "[Error]: Failed to traverse tree object from non-existent tree hash " +
+            f"'{tree_sha}'"
+        )
+        return []
+    
+    res: list[dict] = []
+    tree_body_bytes = parse_object(tree_sha)["body"]
+    pos = 0
+    tree_body_bytes_len = len(tree_body_bytes)
+
+    while pos < tree_body_bytes_len:
+        entry = {}
+
+        # Get Git object Unix mode + object type
+        space_pos = tree_body_bytes.find(b' ', pos)
+        entry["mode"] = int(tree_body_bytes[pos:space_pos])
+        entry["type"] = "tree" if entry["mode"] == 40000 else "blob"
+
+        # Get Git object name
+        name_start_pos = space_pos + 1
+        null_pos = tree_body_bytes.find(b'\0', name_start_pos)
+        entry["name"] = tree_body_bytes[name_start_pos:null_pos].decode()
+
+        # Get Git object SHA-1 hash (21 = 20 + 1 -> 20 bytes stores SHA-1 hash)
+        entry["sha"] = tree_body_bytes[null_pos + 1:null_pos + 21].hex()
+
+        res.append(entry)
+        pos = null_pos + 21
+
+    return res
+
+# TODO: rework to traverse a tree object recursively
+def create_dir_contents_from(params: dict) -> dict:
     if (
         ("tree_sha" not in params) or
         type(params["tree_sha"]) != str or
-        ("name" not in params) or
-        type(params["name"]) != str or
         ("target_dir" not in params) or
-        type(params["target_dir"]) != str
+        type(params["target_dir"]) != str or
+        ("body" not in params) or
+        type(params["body"]) != bytes
     ):
         print(
-            "[Error]: Failed to create file missing 1+ params from list:" +
-            " 'tree_sha', 'name', 'target_dir'"
+            "[Error]: Failed to create folder contents missing 1+ params" +
+            " from list: 'tree_sha', 'target_dir', 'body'"
         )
-        return
+        return {}
 
     if not does_object_exist(params["tree_sha"], "tree"):
         print(
@@ -251,13 +285,13 @@ def create_dir_from(params: dict) -> dict:
     }
 
 # TODO: to implement and test
-def checkout_empty(commit_sha: str) -> dict:
+def checkout_empty(commit_sha: str) -> bool:
     if not does_object_exist(commit_sha, "commit"):
         print(
             "[Error]: Failed to checkout from non-existent commit hash " +
             f"'{commit_sha}'"
         )
-        return {}
+        return False
     
     commit_dict = parse_object(commit_sha)
     root_tree_hash_start_pos = commit_dict["body"].find(b' ') + 1
@@ -268,11 +302,8 @@ def checkout_empty(commit_sha: str) -> dict:
     root_tree_dict = parse_object(root_tree_hash)
 
     # TODO
-    tree_entries = []
 
-    return {
-        "root_tree_hash": root_tree_hash
-    }
+    return True
 
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -310,6 +341,7 @@ def main():
 
         file_dict = create_blob_object(file)
         print(file_dict["hashlib_sha1_obj"].hexdigest())
+    # TODO: rework to use `tree_contents()`
     elif command == "ls-tree":
         passed_args_count = len(sys.argv)
         if not (3 <= passed_args_count <= 4):
@@ -415,30 +447,15 @@ def main():
         object_dict = parse_object(commit_sha)
         print(f"Parsed Git object:\n{object_dict}")
 
-        # OK: Test file recreation from blob object 
-        # if does_object_exist(commit_sha, "blob"):
-        #     blob_params = {
-        #         "blob_sha": commit_sha,
-        #         "name": "test.txt",
-        #         "target_dir": "./folder",
-        #         "mode_permissions": b'100755'
-        #     }
-        #     file_dict = create_file_from(blob_params)
-        #     print(f"Created file:\n{file_dict}")
-
-        # OK: test folder recreation from tree object:
-        # if does_object_exist(commit_sha, "tree"):
-        #     tree_params = {
-        #         "tree_sha": commit_sha,
-        #         "name": "test_folder",
-        #         "target_dir": "./folder"
-        #     }
-        #     dir_dict = create_dir_from(tree_params)
-        #     print(f"Created dir:\n{dir_dict}")
+        # OK: test `tree_contents()`
+        tree_entries: list = tree_contents(commit_sha)
+        print(f"Contents of tree object:")
+        for entry in tree_entries:
+            print(entry)
 
         # TODO: test `checkout_empty()`
-        checkout_res: dict = checkout_empty(commit_sha)
-        print(f"Root tree object hash in commit sha:\n{checkout_res}")
+        # checkout_res: dict = checkout_empty(commit_sha)
+        # print(f"Root tree object hash in commit sha:\n{checkout_res}")
 
     else:
         raise RuntimeError(f"Unknown command #{command}")

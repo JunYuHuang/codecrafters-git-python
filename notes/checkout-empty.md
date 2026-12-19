@@ -102,12 +102,17 @@ git push origin master
         - `ls-tree` command logic (for parsing entries in a tree object)
         - `cat-file` command logic (for reading / parsing a blob object)
     - new helper functions:
-        - `create_file_from(blob_hash: string) -> void | boolean | hashmap`
+        - `create_file_from(params: hashmap) -> hashmap`
             - TODO
-        - `create_dir_from(tree_hash: string) -> void | boolean | hashmap`
+        - `tree_contents(tree_sha: string) -> array`
             - TODO
-            - may call `create_file_from()`
-            - may call itself recursively
+        - `create_dir_contents_from(params: hashmap) -> hashmap`
+            - notes
+                - may call `create_file_from()`
+                - may call itself recursively
+                - tree blobs only exist for non-empty folders / directories
+            - base cases
+                - ?
         - `parse_object(object_hash: string) -> hashmap`
             - TODO
         - `checkout_empty(commit_hash: string) -> boolean`

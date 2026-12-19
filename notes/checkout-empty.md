@@ -111,8 +111,19 @@ git push origin master
                 - may call `create_file_from()`
                 - may call itself recursively
                 - tree blobs only exist for non-empty folders / directories
-            - base cases
-                - ?
+            - set `tree_dict` to `tree_contents(params["tree_sha"])
+            - return if `params["tree_sha"]` doesn't reference a Git object file in `./.git` dir
+            - set array of hashmaps `tree_entries` to `tree_contents(params["tree_sha"])`
+            - for each hashmap `entry` in `tree_entries`,
+                - if `entry` is a blob object,
+                    - create a file `entry["name"]` at the path `target_dir`
+                - else (`entry` should be a tree object),
+                    - set string path `dir_path` to `<params["target_dir"]>/entry["name"]`
+                    - create all the directories (as needed) in `dir_path`
+                    - set hashmap `new_params` empty
+                    - set `new_params["tree_sha"]` to `entry["sha"]`
+                    - set `new_params["target_dir"]` to `dir_path`
+                    - `create_dir_contents_from(new_params)`
         - `parse_object(object_hash: string) -> hashmap`
             - TODO
         - `checkout_empty(commit_hash: string) -> boolean`

@@ -70,6 +70,12 @@ git push origin master
         - check my `codecrafters-git-python` repo
             - to copy and modify (if needed) my variable-length (varint) integer bytes parser function
                 - modify to use bitwise operators for parsing individual bits in each byte
+    - completed sub-stages / commands:
+        - [x] `git checkout-empty <commit_sha>`
+        - [ ] `git unpack-objects` (undeltified)
+        - [ ] `git unpack-objects` (`REF_DELTA`)
+        - [ ] `git ls-remote <url> HEAD`
+        - [ ] `git clone <url> <dir>`
 - PEDAC: Examples
     - TODO
 - PEDAC: Data Structures And Algorithms

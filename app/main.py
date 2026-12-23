@@ -307,6 +307,45 @@ def checkout_empty(commit_sha: str) -> bool:
 
     return True
 
+# TODO: modify copied function from `codecrafters-sqlite-python` repo:
+def parse_varint(data: bytes, offset: int) -> dict:
+    INF = float("inf")
+    error_res = { "varint": INF, "offset": INF, "varint_size": INF }
+    DATA_LEN = len(data)
+    MAX_VARINT_BYTES = 9
+
+    if offset >= DATA_LEN:
+        print(f"[Error]: Offset {offset} in bytestream is out of bounds")
+        return error_res
+
+    byte_count = 1
+    varint_bits: list[str] = []
+    while offset < DATA_LEN and byte_count <= MAX_VARINT_BYTES:
+        data_byte_int = int.from_bytes(data[offset:offset + 1], byteorder='big')
+        data_byte_str = int_to_binary_str(data_byte_int, 8)
+
+        # msb = Most Significant Bit i.e., leftmost bit in a byte for a
+        # big-endian encoded unsigned integer
+        msb_int = int(data_byte_str[:1], 2)
+
+        offset += 1
+
+        if byte_count >= MAX_VARINT_BYTES:
+            varint_bits.append(data_byte_str)
+            break
+
+        # payload bits are the lower remaining 7 bits in the byte
+        payload_bits_str = data_byte_str[1:]
+        varint_bits.append(payload_bits_str)
+        byte_count += 1
+
+        if msb_int == 0:
+            byte_count -= 1
+            break
+
+    varint_int = int("".join(varint_bits), base=2)
+    return { "varint": varint_int, "offset": offset, "varint_size": byte_count }
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "init":

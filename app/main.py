@@ -5,6 +5,10 @@ import hashlib
 import stat
 import time
 from datetime import datetime
+import io
+
+PACKFILE_HEADER_SIZE = 12
+PACKFILE_HEADER_FIELD_SIZE = 4
 
 def entry_from_path(entry_path: str) -> str:
     return entry_path.split(os.sep)[-1]
@@ -307,44 +311,140 @@ def checkout_empty(commit_sha: str) -> bool:
 
     return True
 
-# TODO: modify copied function from `codecrafters-sqlite-python` repo:
-def parse_varint(data: bytes, offset: int) -> dict:
+def git_object_type(packfile_object_type_bits: int) -> str:
+    bits_to_type = {
+        0b001: "commit",
+        0b010: "tree",
+        0b011: "blob",
+        0b100: "tag",
+        0b110: "ofs_delta",
+        0b111: "ref_delta"
+    }
+
+    if (
+        type(packfile_object_type_bits) != int or
+        packfile_object_type_bits not in bits_to_type
+    ):
+        print(
+            "[Error] Invalid first object type bits " +
+            f"'{packfile_object_type_bits}' in Packfile"
+        )
+        return "INVALID_OBJECT_TYPE"
+    
+    return bits_to_type[packfile_object_type_bits]
+
+def parse_packfile_object_header(data: bytes, offset: int) -> dict:
     INF = float("inf")
-    error_res = { "varint": INF, "offset": INF, "varint_size": INF }
     DATA_LEN = len(data)
-    MAX_VARINT_BYTES = 9
 
     if offset >= DATA_LEN:
         print(f"[Error]: Offset {offset} in bytestream is out of bounds")
-        return error_res
+        return {
+            "type": "INVALID_OBJECT_TYPE",
+            "size": INF,
+            "next_offset": INF,
+            "size_bytes_count": INF
+        }
 
-    byte_count = 1
-    varint_bits: list[str] = []
-    while offset < DATA_LEN and byte_count <= MAX_VARINT_BYTES:
-        data_byte_int = int.from_bytes(data[offset:offset + 1], byteorder='big')
-        data_byte_str = int_to_binary_str(data_byte_int, 8)
+    bytes_count = 0
+    object_type: str = ""
+    varint: int = 0
+    shift_bits: int = 0
+    should_continue = True
 
-        # msb = Most Significant Bit i.e., leftmost bit in a byte for a
-        # big-endian encoded unsigned integer
-        msb_int = int(data_byte_str[:1], 2)
+    while offset < DATA_LEN and should_continue:
+        byte_int = int.from_bytes(data[offset:offset + 1], byteorder='big')
 
+        # `msb` is either a 1 or 0 in binary
+        msb_int: int = byte_int >> 7
+        should_continue = bool(msb_int)
+
+        # Composition of first byte in object entry header:
+        # `m t t t s s s s`
+        # - `m` = Most Significant Bit (MSB)
+        #   - 1 -> keep reading next byte for building variable-length unsigned
+        #       integer from little-endian encoded bytes
+        #   - 0 -> this is the last byte of the variable-length unsigned integer
+        # - `t` = Bits that compose the Git object type
+        # - `s` = Bits used to build the variable-length unsigned integer from 
+        #   from little-endian encoded bytes. Integer represents the size of the 
+        #   uncompressed Git object that is stored compressed in the Packfile right
+        #   after the last byte of the object entry header.
+        if bytes_count == 0:
+            object_type_mask: int = 0b0000_0111
+            object_type_int: int = (byte_int >> 4) & object_type_mask
+            object_type = git_object_type(object_type_int)
+
+            varint_mask: int = 0b0000_1111
+            payload_bits: int = byte_int & varint_mask
+            varint = varint | (payload_bits << shift_bits)
+            shift_bits += 4
+
+        # Composition of 2nd & each later bytes in object entry header:
+        # `m s s s s s s s`
+        # - `m` = Most Significant Bit (MSB)
+        #   - 1 -> keep reading next byte for building variable-length unsigned
+        #       integer from little-endian encoded bytes
+        #   - 0 -> this is the last byte of the variable-length unsigned integer
+        # - `s` = Bits used to build the variable-length unsigned integer from 
+        #   from little-endian encoded bytes. Integer represents the size of the 
+        #   uncompressed Git object that is stored compressed in the Packfile right
+        #   after the last byte of the object entry header.
+        else:
+            varint_mask: int = 0b0111_1111
+            payload_bits: int = byte_int & varint_mask
+            varint = varint | (payload_bits << shift_bits)
+            shift_bits += 7
+
+        bytes_count += 1
         offset += 1
 
-        if byte_count >= MAX_VARINT_BYTES:
-            varint_bits.append(data_byte_str)
-            break
+    return {
+        "type": object_type,
+        "size": varint,
+        "next_offset": offset,
+        "varint_bytes_count": bytes_count
+    }
 
-        # payload bits are the lower remaining 7 bits in the byte
-        payload_bits_str = data_byte_str[1:]
-        varint_bits.append(payload_bits_str)
-        byte_count += 1
+# TODO: to implement + test
+def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
+    res = {
+        "header": { "signature": "", "version": 0, "objects_count": 0 },
+        "objects": [],
+        "checksum": ""
+    }
 
-        if msb_int == 0:
-            byte_count -= 1
-            break
+    # Read Packfile header
+    pos = 0
+    packfile.seek(pos)
+    res["header"]["signature"] = packfile.read(PACKFILE_HEADER_FIELD_SIZE).decode()
 
-    varint_int = int("".join(varint_bits), base=2)
-    return { "varint": varint_int, "offset": offset, "varint_size": byte_count }
+    pos += PACKFILE_HEADER_FIELD_SIZE
+    packfile.seek(pos)
+    res["header"]["version"] = int.from_bytes(
+        packfile.read(PACKFILE_HEADER_FIELD_SIZE), byteorder="big"
+    )
+
+    pos += PACKFILE_HEADER_FIELD_SIZE
+    packfile.seek(pos)
+    res["header"]["objects_count"] = int.from_bytes(
+        packfile.read(PACKFILE_HEADER_FIELD_SIZE), byteorder="big"
+    )
+
+    # TODO: Read Packfile object entries
+    packfile.seek(0)
+    packfile_bytes: bytes = packfile.read()
+
+    # OK: read first object entry header
+    object_header_dict = parse_packfile_object_header(
+        packfile_bytes, PACKFILE_HEADER_SIZE
+    )
+    print(f"First object entry header in Packfile: \n{object_header_dict}")
+
+    # TODO: Read Packfile SHA-1 checksum trailer
+
+
+    return res
 
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -454,9 +554,22 @@ def main():
         if not os.path.exists(commit_path):
             print(f"[Error] Object with hash '{commit_sha}' does not exist")
             return
-
         checkout_empty(commit_sha)
+    # TODO: command used only for testing; remove it once it's not needed
+    elif command == "unpack-objects-undeltified":
+        passed_args_count = len(sys.argv)
+        if passed_args_count != 3:
+            print("[Error] Usage: unpack-objects-undeltified <path_to_packfile>")
+            return
+        packfile_path = sys.argv[-1]
+        if not os.path.exists(packfile_path):
+            print(f"[Error] Packfile at path '{packfile_path}' does not exist")
+            return
 
+        # TODO: test `parse_packfile_undeltified()`
+        packfile: io.BufferedReader = open(packfile_path, "rb")
+        packfile_dict = parse_packfile_undeltified(packfile)
+        print(f"Packfile:\n{packfile_dict}")
     else:
         raise RuntimeError(f"Unknown command #{command}")
 

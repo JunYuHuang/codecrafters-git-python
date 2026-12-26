@@ -164,14 +164,20 @@ git push origin master
     - TODO: add examples of previous command examples
 - PEDAC: Data Structures And Algorithms
     - existing helper functions and code snippets (to use, update, or reference):
-       - `write_tree_object(dir_path: string) -> hashmap`
-       - `create_blob_object(file_path: string) -> hashmap`
+        - `write_tree_object(dir_path: string) -> hashmap`
+            - rework to accept hashmap containing SHA1 hash + binary body content?
+        - `create_blob_object(file_path: string) -> hashmap`
+            - rework to accept hashmap containing SHA1 hash + binary body content?
+        - `create_commit_object(tree_sha: string, message: string, commit_sha: string) -> string`
+            - rework to accept hashmap containing SHA1 hash + binary body content?
     - new helper functions:
         - `big_endian_unsigned_int_from(bytes_array: bytes[]) -> integer`
             - used for reading integers from packfile header
             - unneeded
         - `git_object_type(packfile_object_byte_1: bytes) -> string`
             - e.g., returns `commit` if `packfile_object_byte_1[1:4]` is `0b001`
+            - done
+        - `create_git_object(type: string, hash: string, body: bytes) -> hashmap`
             - TODO
         - `parse_packfile_object_header(data: bytes, offset: integer) -> hashmap`
             - used for reading variable-length integers from packfile object entries

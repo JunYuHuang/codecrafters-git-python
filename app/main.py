@@ -406,7 +406,6 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         "varint_bytes_count": bytes_count
     }
 
-# TODO: to test
 def parse_packfile_object_body(params: dict) -> dict:
     INF = float("inf")
     error_res = {
@@ -437,18 +436,16 @@ def parse_packfile_object_body(params: dict) -> dict:
         print(f"[Error]: Offset {params["offset"]} in bytestream is out of bounds")
         return error_res
 
-    object_compressed_padded_bytes: bytes = params["data"][
-        params["offset"]:params["offset"] + params["uncompressed_size"]
-    ]
+    data_last_pos = DATA_LEN - params["offset"] - 1
+    object_compressed_padded_bytes = params["data"][params["offset"]:]
     decompress_obj: zlib.Decompress = zlib.decompressobj()
     uncompressed_bytes: bytes = decompress_obj.decompress(
-        object_compressed_padded_bytes,
-        max_length = params["uncompressed_size"]
+        object_compressed_padded_bytes
     )
 
-    compressed_size: int = (
-        params["uncompressed_size"] - len(decompress_obj.unused_data)
-    )
+    # Excludes object entry header size (e.g., ~1-2 bytes, but it can vary)
+    compressed_size: int = (data_last_pos + 1 - len(decompress_obj.unused_data))
+
     next_offset = params["offset"] + compressed_size
 
     rebuilt_object_bytes = f"{params["object_type"]} ".encode()
@@ -494,7 +491,6 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
     offset = PACKFILE_HEADER_SIZE
     checksum_start = len(packfile_bytes) - 20
 
-    # TODO: to fix parsing error
     while offset < checksum_start:
         object_header_dict = parse_packfile_object_header(
             packfile_bytes, offset
@@ -507,8 +503,17 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
         }
         object_body_dict = parse_packfile_object_body(object_body_params)
         
-        print("==> Object entry header + body in Packfile:")
+        print(f"==> Object entry header + body in Packfile at offset {offset}:")
         print(f"{object_header_dict}\n{object_body_dict}")
+
+        is_object_here = does_object_exist(
+            object_body_dict["hash"], object_header_dict["type"]
+        )
+        # if not is_object_here:
+        #     # TODO: create Git object in dir `./.git/objects`
+        #     pass
+
+        print(f"Object exists locally? {is_object_here}")
 
         offset = object_body_dict["next_offset"]
 

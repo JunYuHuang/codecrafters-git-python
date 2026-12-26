@@ -406,6 +406,63 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         "varint_bytes_count": bytes_count
     }
 
+# TODO: to test
+def parse_packfile_object_body(params: dict) -> dict:
+    INF = float("inf")
+    error_res = {
+        "hash": "0",
+        "bytes": b'\0',
+        "next_offset": INF,
+        "compressed_size": INF
+    }
+    if (
+        ("data" not in params) or
+        type(params["data"]) != bytes or
+        ("offset" not in params) or
+        type(params["offset"]) != int or
+        ("uncompressed_size" not in params) or
+        type(params["uncompressed_size"]) != int or
+        ("object_type" not in params) or
+        type(params["object_type"]) != str
+    ):
+        print(
+            "[Error] Missing 1+ parameters from list:" +
+            "data, offset, uncompressed_size, object_type"
+        )
+        print(f"Passed params:\n{params}")
+        return error_res
+
+    DATA_LEN = len(params["data"])
+    if params["offset"] >= DATA_LEN:
+        print(f"[Error]: Offset {params["offset"]} in bytestream is out of bounds")
+        return error_res
+
+    object_compressed_padded_bytes: bytes = params["data"][
+        params["offset"]:params["offset"] + params["uncompressed_size"]
+    ]
+    decompress_obj: zlib.Decompress = zlib.decompressobj()
+    uncompressed_bytes: bytes = decompress_obj.decompress(
+        object_compressed_padded_bytes,
+        max_length = params["uncompressed_size"]
+    )
+
+    compressed_size: int = (
+        params["uncompressed_size"] - len(decompress_obj.unused_data)
+    )
+    next_offset = params["offset"] + compressed_size
+
+    rebuilt_object_bytes = f"{params["object_type"]} ".encode()
+    rebuilt_object_bytes += f"{params["uncompressed_size"]}\0".encode()
+    rebuilt_object_bytes += uncompressed_bytes
+    object_hash: str = hashlib.sha1(rebuilt_object_bytes).hexdigest()
+
+    return {
+        "hash": object_hash,
+        "bytes": rebuilt_object_bytes,
+        "next_offset": next_offset,
+        "compressed_size": compressed_size
+    }
+
 # TODO: to implement + test
 def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
     res = {
@@ -434,15 +491,29 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
     # TODO: Read Packfile object entries
     packfile.seek(0)
     packfile_bytes: bytes = packfile.read()
+    offset = PACKFILE_HEADER_SIZE
+    checksum_start = len(packfile_bytes) - 20
 
-    # OK: read first object entry header
-    object_header_dict = parse_packfile_object_header(
-        packfile_bytes, PACKFILE_HEADER_SIZE
-    )
-    print(f"First object entry header in Packfile: \n{object_header_dict}")
+    # TODO: to fix parsing error
+    while offset < checksum_start:
+        object_header_dict = parse_packfile_object_header(
+            packfile_bytes, offset
+        )
+        object_body_params = {
+            "data": packfile_bytes,
+            "offset": object_header_dict["next_offset"],
+            "uncompressed_size": object_header_dict["size"],
+            "object_type": object_header_dict["type"]
+        }
+        object_body_dict = parse_packfile_object_body(object_body_params)
+        
+        print("==> Object entry header + body in Packfile:")
+        print(f"{object_header_dict}\n{object_body_dict}")
 
-    # TODO: Read Packfile SHA-1 checksum trailer
+        offset = object_body_dict["next_offset"]
 
+    # Read Packfile SHA-1 checksum trailer
+    res["checksum"] = packfile_bytes[checksum_start:].hex()
 
     return res
 

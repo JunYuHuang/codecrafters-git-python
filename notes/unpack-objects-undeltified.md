@@ -216,6 +216,6 @@ git push origin master
                 - `bytes`: raw uncompressed bytes of compressed Git object
                 - `offset`: start position of next Git object entry or checksum trailer in Packfile
         - `parse_packfile_undeltified(target_path: string) -> hashmap`
-            - TODO
+            - how to find end position of compressed Git object in Packfile file bytestream?
     - if `command` is `unpack-undeltified-objects <path_to_packfile>`,
         - TODO

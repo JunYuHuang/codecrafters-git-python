@@ -460,7 +460,23 @@ def parse_packfile_object_body(params: dict) -> dict:
         "compressed_size": compressed_size
     }
 
-# TODO: to implement + test
+def create_git_object(object_type: str, sha1_hash: str, body: bytes) -> bool:
+    if does_object_exist(sha1_hash, object_type):
+        return False
+
+    object_dir_path = (
+        f".git{os.sep}objects{os.sep}{sha1_hash[:2]}"
+    )
+    if not os.path.exists(object_dir_path):
+        os.makedirs(object_dir_path)
+
+    object_file_path = f"{object_dir_path}{os.sep}{sha1_hash[2:]}"
+    object_file: io.BufferedReader = open(object_file_path, "wb")
+    object_file.write(zlib.compress(body))
+    object_file.close()
+
+    return True
+
 def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
     res = {
         "header": { "signature": "", "version": 0, "objects_count": 0 },
@@ -485,7 +501,7 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
         packfile.read(PACKFILE_HEADER_FIELD_SIZE), byteorder="big"
     )
 
-    # TODO: Read Packfile object entries
+    # Read Packfile object entries
     packfile.seek(0)
     packfile_bytes: bytes = packfile.read()
     offset = PACKFILE_HEADER_SIZE
@@ -509,11 +525,15 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
         is_object_here = does_object_exist(
             object_body_dict["hash"], object_header_dict["type"]
         )
-        # if not is_object_here:
-        #     # TODO: create Git object in dir `./.git/objects`
-        #     pass
-
         print(f"Object exists locally? {is_object_here}")
+
+        if not is_object_here:
+            did_create_object = create_git_object(
+                object_header_dict["type"],
+                object_body_dict["hash"],
+                object_body_dict["bytes"]
+            )
+            print(f"Created object locally? {did_create_object}")
 
         offset = object_body_dict["next_offset"]
 

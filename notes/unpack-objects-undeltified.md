@@ -178,6 +178,7 @@ git push origin master
             - e.g., returns `commit` if `packfile_object_byte_1[1:4]` is `0b001`
             - done
         - `create_git_object(type: string, hash: string, body: bytes) -> hashmap`
+            - creates Git object of type, hash, with binary body contents under dir `./git/objects` if it doesn't exist yet
             - TODO
         - `parse_packfile_object_header(data: bytes, offset: integer) -> hashmap`
             - used for reading variable-length integers from packfile object entries

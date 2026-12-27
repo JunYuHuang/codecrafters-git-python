@@ -359,7 +359,7 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         msb_int: int = byte_int >> 7
         should_continue = bool(msb_int)
 
-        # Composition of first byte in object entry header:
+        # (Bit) Composition of first byte in object entry header:
         # `m t t t s s s s`
         # - `m` = Most Significant Bit (MSB)
         #   - 1 -> keep reading next byte for building variable-length unsigned
@@ -380,7 +380,7 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
             varint = varint | (payload_bits << shift_bits)
             shift_bits += 4
 
-        # Composition of 2nd & each later bytes in object entry header:
+        # (Bit) Composition of 2nd & each later bytes in object entry header:
         # `m s s s s s s s`
         # - `m` = Most Significant Bit (MSB)
         #   - 1 -> keep reading next byte for building variable-length unsigned
@@ -543,7 +543,7 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
 
     return res
 
-# TODO: to test:
+# TODO: to test
 def parse_ref_delta_size(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -568,7 +568,7 @@ def parse_ref_delta_size(data: bytes, offset: int) -> dict:
         msb_int: int = byte_int >> 7
         should_continue = bool(msb_int)
 
-        # Composition of bytes in REF_DELTA size:
+        # Composition of bits in REF_DELTA size byte:
         # `m s s s s s s s`
         # - `m` = Most Significant Bit (MSB)
         #   - 1 -> keep reading next byte for building variable-length unsigned
@@ -590,19 +590,171 @@ def parse_ref_delta_size(data: bytes, offset: int) -> dict:
         "next_offset": offset
     }
 
-# TODO: to implement + test:
-def ref_delta_instruction_type(data: bytes, offset: int) -> str:
-    return ""
+# TODO: to test
+def ref_delta_instruction_type(first_byte: bytes) -> str:
+    if type(first_byte) != bytes or len(first_byte) != 1:
+        print(
+            "[Error] Invalid first byte of REF_DELTA instruction: " +
+            f"'{first_byte}'"
+        )
+        return "INVALID_INSTRUCTION_TYPE"
 
-# TODO: to implement + test:
+    data_int = int.from_bytes(first_byte, byteorder="big")
+    return "COPY" if data_int >= 0b1000_0000 else "ADD"
+
+# TODO: to test
 def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
-    return {}
+    INF = float("inf")
+    DATA_LEN = len(data)
+    res = {
+        "type": "COPY",
+        "payload_size": INF,
+        "base_offset": INF,
+        "bytes_count": INF,
+        "next_offset": INF
+    }
 
-# TODO: to implement + test
+    if type(offset) != int or offset < 0 or offset >= DATA_LEN:
+        print(f"[Error] Offset {offset} in bytestream is out of bounds")
+        return res
+    
+    # First byte (bit) composition in a REF_DELTA instruction bytestream
+    # `m s s s o o o o`
+    # - `m` = Most Significant Bit (MSB)
+    #   - 1 -> is REF_DELTA COPY instruction
+    #   - 0 -> is REF_DELTA ADD instruction
+    # - `s` = Bits that represent the following size bytes that compose the 
+    # variable-length, unsigned integer using little-endian byte encoding
+    #   - 1 -> set / keep the `nth`-positioned size byte when composing the
+    #   varint size
+    #   - 0 -> unset / ignore the `nth`-positioned size byte when composing the 
+    #   varint size
+    # - `o` = Bits that represent the following offset bytes that compose the 
+    # variable-length, unsigned integer using little-endian byte encoding
+    #   - 1 -> set / keep the `nth`-positioned offset byte when composing the
+    #   varint offset
+    #   - 0 -> unset / ignore the `nth`-positioned offset byte when composing
+    #   the varint offset
+    first_byte_int = int.from_bytes(data[offset:offset + 1], byteorder="big")
+    msb_int: int = first_byte_int >> 7
+
+    if msb_int == 0:
+        print(
+            f"[Error] Byte '{data[offset:offset + 1]}' is not the first byte" +
+            " of a REF_DELTA COPY instruction"
+        )
+        return res
+
+    # Size byte positions are normalized to `offset`-based positions in `data`
+    MAX_SIZE_BYTES = 3
+    MAX_OFFSET_BYTES = 4
+    kept_size_byte_positions = set()
+    payload_size_bits_int = (first_byte_int >> MAX_OFFSET_BYTES) & 0b0000_0111
+    for pos in range(MAX_SIZE_BYTES):
+        should_keep_byte = (payload_size_bits_int & 0b0000_0001) == 1
+        if should_keep_byte:
+            normalized_pos = (pos + 1) + MAX_OFFSET_BYTES + offset
+            kept_size_byte_positions.add(normalized_pos)
+        payload_size_bits_int = payload_size_bits_int >> 1
+
+    # Offset byte positions are normalized to `offset`-based positions in `data`
+    kept_offset_byte_positions = set()
+    base_offset_bits_int = first_byte_int & 0b0000_1111
+    for pos in range(MAX_OFFSET_BYTES):
+        should_keep_byte = (base_offset_bits_int & 0b0000_0001) == 1
+        if should_keep_byte:
+            normalized_pos = (pos + 1) + offset
+            kept_offset_byte_positions.add(normalized_pos)
+        base_offset_bits_int = base_offset_bits_int >> 1
+
+    # Read offset varint from kept offset bytes with little-endian byte encoding
+    last_offset_byte_pos = offset + MAX_OFFSET_BYTES
+    last_size_byte_pos = offset + MAX_OFFSET_BYTES + MAX_SIZE_BYTES
+    offset += 1
+    base_offset = 0
+    shift_bits = 0
+
+    while offset <= last_offset_byte_pos:
+        byte_int: int = data[offset]
+
+        if offset in kept_offset_byte_positions:
+            base_offset = base_offset | (byte_int << shift_bits)
+        else:
+            base_offset = base_offset | (0b0000_0000 << shift_bits)
+
+        offset += 8
+        offset += 1
+
+    res["base_offset"] = base_offset
+
+    # Read size varint from kept size bytes with little-endian byte encoding
+    payload_size = 0
+    shift_bits = 0
+
+    while offset <= last_size_byte_pos:
+        byte_int: int = data[offset]
+
+        if offset in kept_size_byte_positions:
+            payload_size = payload_size | (byte_int << shift_bits)
+        else:
+            payload_size = payload_size | (0b0000_0000 << shift_bits)
+
+        offset += 8
+        offset += 1
+
+    res["payload_size"] = payload_size
+    res["bytes_count"] = 8
+    res["next_offset"] = offset
+
+    return res
+
+# TODO: to test
 def parse_ref_delta_add(data: bytes, offset: int) -> dict:
-    return {}
+    INF = float("inf")
+    DATA_LEN = len(data)
+    res = {
+        "type": "ADD",
+        "payload_size": INF,
+        "payload": b'',
+        "bytes_count": INF,
+        "next_offset": INF
+    }
 
-# TODO: to implement + test
+    if type(offset) != int or offset < 0 or offset >= DATA_LEN:
+        print(f"[Error] Offset {offset} in bytestream is out of bounds")
+        return res
+    
+    # First byte (bit) composition in a REF_DELTA instruction bytestream
+    # `m s s s s s s s`
+    # - `m` = Most Significant Bit (MSB)
+    #   - 1 -> is REF_DELTA COPY instruction
+    #   - 0 -> is REF_DELTA ADD instruction
+    # - `s` = Bits that represent the (payload) size integer
+    first_byte_int = int.from_bytes(data[offset:offset + 1], byteorder="big")
+    msb_int: int = first_byte_int >> 7
+
+    if msb_int == 1:
+        print(
+            f"[Error] Byte '{data[offset:offset + 1]}' is not the first byte" +
+            " of a REF_DELTA ADD instruction"
+        )
+        return res
+
+    payload_size: int = first_byte_int & 0b0111_1111
+    offset += 1
+    payload_bytes: bytes = b''
+    if payload_size > 0:
+        payload_bytes = data[offset:offset + payload_size]
+
+    res["payload"] = payload_bytes
+    res["payload_size"] = payload_size
+    res["bytes_count"] = 1 + payload_size
+    res["next_offset"] = offset + payload_size
+
+    return res
+
+# TODO: to test
+# Reference: https://git-scm.com/docs/gitformat-pack
 def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -610,26 +762,64 @@ def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
         "base_object_hash": "",
         "base_object_size": INF,
         "target_object_size": INF,
-        "instructions": []
+        "instructions": [],
+        "next_offset": INF,
+        "compressed_size": INF
     }
 
-    if offset >= DATA_LEN:
+    if type(offset) != int or offset < 0 or offset >= DATA_LEN:
         print(f"[Error]: Offset {offset} in bytestream is out of bounds")
         return res
 
     res["base_object_hash"] = data[offset:offset + 20].decode()
     offset += 20
 
-    base_object_size_dict = parse_ref_delta_size(data, offset)
+    # Decompress rest of REF_DELTA body with zlib
+    decompress_obj: zlib.Decompress = zlib.decompressobj()
+    uncompressed_bytes: bytes = decompress_obj.decompress(data[offset:])
+    UNCOMPRESSED_BYTES_LEN = len(uncompressed_bytes)
+    uncompressed_offset = 0
+    data_last_pos = DATA_LEN - offset - 1
+
+    # Excludes object entry header size (e.g., ~1-2 bytes, but it can vary)
+    res["compressed_size"] = data_last_pos + 1 - len(decompress_obj.unused_data)
+    res["next_offset"] = offset + res["compressed_size"]
+
+    # Read base object size
+    base_object_size_dict = parse_ref_delta_size(
+        uncompressed_bytes, uncompressed_offset
+    )
     res["base_object_size"] = base_object_size_dict["size"]
-    offset = base_object_size_dict["next_offset"]
+    uncompressed_offset = base_object_size_dict["next_offset"]
 
-    target_object_size_dict = parse_ref_delta_size(data, offset)
+    # Read target (to create) object size
+    target_object_size_dict = parse_ref_delta_size(
+        uncompressed_bytes, uncompressed_offset
+    )
     res["target_object_size"] = target_object_size_dict["size"]
-    offset = target_object_size_dict["next_offset"]
+    uncompressed_offset = target_object_size_dict["next_offset"]
 
-    # TODO: parse ADD & COPY delta instructions
+    # Read ADD & COPY delta instructions
+    while uncompressed_offset < UNCOMPRESSED_BYTES_LEN:
+        first_byte: bytes = uncompressed_bytes[
+            uncompressed_offset:uncompressed_offset + 1
+        ]
+        instruction_type = ref_delta_instruction_type(first_byte)
+        instruction_dict = {}
 
+        if instruction_type == "COPY":
+            instruction_dict = parse_ref_delta_copy(
+                uncompressed_bytes, uncompressed_offset
+            )
+        elif instruction_type == "ADD":
+            instruction_dict = parse_ref_delta_add(
+                uncompressed_bytes, uncompressed_offset
+            )
+        
+        if instruction_dict:
+            res["instructions"].append(instruction_dict)
+
+        uncompressed_offset = instruction_dict["next_offset"]
 
     return res
 

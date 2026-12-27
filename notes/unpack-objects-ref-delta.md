@@ -177,6 +177,7 @@ git push origin master
                             - 2 instruction types:
                                 - COPY: copies data from base / referenced object to offset with size
                                 - ADD: inserts bytes into target object
+                            - each instruction is of variable-length bytes
             - stores the delta (i.e., differences / changes) from a base Git object
                 - base object itself may be a `REF_DELTA` object
                 - like a node pointing to its previous node in a linked list
@@ -186,7 +187,7 @@ git push origin master
     - REF_DELTA delta instructions byte encoding
         - COPY instructions (bytes)
             - TODO
-        - ADD instructions (bytes)
+        - ADD (i.e., insert) instructions (bytes)
             - TODO
 - PEDAC: Examples
     - TODO: add examples of previous command examples

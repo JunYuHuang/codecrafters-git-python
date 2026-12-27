@@ -518,14 +518,16 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
             "object_type": object_header_dict["type"]
         }
         object_body_dict = parse_packfile_object_body(object_body_params)
-        
-        print(f"==> Object entry header + body in Packfile at offset {offset}:")
-        print(f"{object_header_dict}\n{object_body_dict}")
+        object_dict = {
+            "offset": offset,
+            "header": object_header_dict,
+            "body": object_body_dict
+        }
+        res["objects"].append(object_dict)
 
         is_object_here = does_object_exist(
             object_body_dict["hash"], object_header_dict["type"]
         )
-        print(f"Object exists locally? {is_object_here}")
 
         if not is_object_here:
             did_create_object = create_git_object(
@@ -533,7 +535,179 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
                 object_body_dict["hash"],
                 object_body_dict["bytes"]
             )
-            print(f"Created object locally? {did_create_object}")
+
+        offset = object_body_dict["next_offset"]
+
+    # Read Packfile SHA-1 checksum trailer
+    res["checksum"] = packfile_bytes[checksum_start:].hex()
+
+    return res
+
+# TODO: to test:
+def parse_ref_delta_size(data: bytes, offset: int) -> dict:
+    INF = float("inf")
+    DATA_LEN = len(data)
+
+    if type(offset) != int or offset < 0 or offset >= DATA_LEN:
+        print(f"[Error]: Offset {offset} in bytestream is out of bounds")
+        return {
+            "size": INF,
+            "bytes_count": INF,
+            "next_offset": INF
+        }
+    
+    bytes_count = 0
+    varint: int = 0
+    shift_bits: int = 0
+    should_continue = True
+
+    while offset < DATA_LEN and should_continue:
+        byte_int = int.from_bytes(data[offset:offset + 1], byteorder='big')
+
+        # `msb` is either a 1 or 0 in binary
+        msb_int: int = byte_int >> 7
+        should_continue = bool(msb_int)
+
+        # Composition of bytes in REF_DELTA size:
+        # `m s s s s s s s`
+        # - `m` = Most Significant Bit (MSB)
+        #   - 1 -> keep reading next byte for building variable-length unsigned
+        #       integer from little-endian encoded bytes
+        #   - 0 -> this is the last byte of the variable-length unsigned integer
+        # - `s` = Bits used to build the variable-length unsigned integer from 
+        #   from little-endian encoded bytes.
+        varint_mask: int = 0b0111_1111
+        payload_bits: int = byte_int & varint_mask
+        varint = varint | (payload_bits << shift_bits)
+        shift_bits += 7
+
+        bytes_count += 1
+        offset += 1
+    
+    return {
+        "size": varint,
+        "bytes_count": bytes_count,
+        "next_offset": offset
+    }
+
+# TODO: to implement + test:
+def ref_delta_instruction_type(data: bytes, offset: int) -> str:
+    return ""
+
+# TODO: to implement + test:
+def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
+    return {}
+
+# TODO: to implement + test
+def parse_ref_delta_add(data: bytes, offset: int) -> dict:
+    return {}
+
+# TODO: to implement + test
+def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
+    INF = float("inf")
+    DATA_LEN = len(data)
+    res = {
+        "base_object_hash": "",
+        "base_object_size": INF,
+        "target_object_size": INF,
+        "instructions": []
+    }
+
+    if offset >= DATA_LEN:
+        print(f"[Error]: Offset {offset} in bytestream is out of bounds")
+        return res
+
+    res["base_object_hash"] = data[offset:offset + 20].decode()
+    offset += 20
+
+    base_object_size_dict = parse_ref_delta_size(data, offset)
+    res["base_object_size"] = base_object_size_dict["size"]
+    offset = base_object_size_dict["next_offset"]
+
+    target_object_size_dict = parse_ref_delta_size(data, offset)
+    res["target_object_size"] = target_object_size_dict["size"]
+    offset = target_object_size_dict["next_offset"]
+
+    # TODO: parse ADD & COPY delta instructions
+
+
+    return res
+
+# TODO: to implement + test:
+def inflate_ref_delta_object(params: dict) -> dict:
+    return {}
+
+# TODO: modify copied function below + test:
+def parse_packfile(packfile: io.BufferedReader) -> dict:
+    res = {
+        "header": { "signature": "", "version": 0, "objects_count": 0 },
+        "objects": [],
+        "checksum": ""
+    }
+
+    # Read Packfile header
+    pos = 0
+    packfile.seek(pos)
+    res["header"]["signature"] = packfile.read(PACKFILE_HEADER_FIELD_SIZE).decode()
+
+    pos += PACKFILE_HEADER_FIELD_SIZE
+    packfile.seek(pos)
+    res["header"]["version"] = int.from_bytes(
+        packfile.read(PACKFILE_HEADER_FIELD_SIZE), byteorder="big"
+    )
+
+    pos += PACKFILE_HEADER_FIELD_SIZE
+    packfile.seek(pos)
+    res["header"]["objects_count"] = int.from_bytes(
+        packfile.read(PACKFILE_HEADER_FIELD_SIZE), byteorder="big"
+    )
+
+    # Read Packfile object entries
+    packfile.seek(0)
+    packfile_bytes: bytes = packfile.read()
+    offset = PACKFILE_HEADER_SIZE
+    checksum_start = len(packfile_bytes) - 20
+
+    while offset < checksum_start:
+        object_header_dict = parse_packfile_object_header(
+            packfile_bytes, offset
+        )
+        object_body_params = {
+            "data": packfile_bytes,
+            "offset": object_header_dict["next_offset"],
+            "uncompressed_size": object_header_dict["size"],
+            "object_type": object_header_dict["type"]
+        }
+        object_dict = {}
+        object_body_dict = {}
+
+        if object_header_dict["type"] == "ref_delta":
+            # TODO: implement
+            object_body_dict = parse_packfile_ref_delta_body(object_body_params)
+        else:
+            object_body_dict = parse_packfile_object_body(object_body_params)
+
+        object_dict = {
+            "offset": offset,
+            "header": object_header_dict,
+            "body": object_body_dict
+        }
+        res["objects"].append(object_dict)
+
+        # is_object_here = does_object_exist(
+        #     object_body_dict["hash"], object_header_dict["type"]
+        # )
+
+        # if object_header_dict["type"] == "ref_delta":
+        #     # TODO: to implement
+        #     object_body_dict = inflate_ref_delta_object(object_body_params)
+
+        # if not is_object_here:
+        #     did_create_object = create_git_object(
+        #         object_header_dict["type"],
+        #         object_body_dict["hash"],
+        #         object_body_dict["bytes"]
+        #     )
 
         offset = object_body_dict["next_offset"]
 
@@ -636,7 +810,7 @@ def main():
         )
 
         print(new_commit_sha)
-    # TODO: command used only for testing; remove it once it's not needed
+    # Note: not needed to pass challenge
     elif command == "checkout-empty":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -651,7 +825,7 @@ def main():
             print(f"[Error] Object with hash '{commit_sha}' does not exist")
             return
         checkout_empty(commit_sha)
-    # TODO: command used only for testing; remove it once it's not needed
+    # Note: not needed to pass challenge
     elif command == "unpack-objects-undeltified":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -662,10 +836,33 @@ def main():
             print(f"[Error] Packfile at path '{packfile_path}' does not exist")
             return
 
-        # TODO: test `parse_packfile_undeltified()`
         packfile: io.BufferedReader = open(packfile_path, "rb")
         packfile_dict = parse_packfile_undeltified(packfile)
-        print(f"Packfile:\n{packfile_dict}")
+        print("==> Packfile:")
+        print(f"Header:\n{packfile_dict["header"]}")
+        for object_dict in packfile_dict["objects"]:
+            print(f"Object:\n{object_dict}")
+        print(f"Checksum:\n{packfile_dict["checksum"]}")
+    # Note: not needed to pass challenge
+    elif command == "unpack-objects":
+        passed_args_count = len(sys.argv)
+        if passed_args_count != 3:
+            print("[Error] Usage: unpack-objects-undeltified <path_to_packfile>")
+            return
+        packfile_path = sys.argv[-1]
+        if not os.path.exists(packfile_path):
+            print(f"[Error] Packfile at path '{packfile_path}' does not exist")
+            return
+            
+        packfile: io.BufferedReader = open(packfile_path, "rb")
+
+        # TODO: to test
+        # packfile_dict = parse_packfile(packfile)
+        # print("==> Packfile:")
+        # print(f"Header:\n{packfile_dict["header"]}")
+        # for object_dict in packfile_dict["objects"]:
+        #     print(f"Object:\n{object_dict}")
+        # print(f"Checksum:\n{packfile_dict["checksum"]}")
     else:
         raise RuntimeError(f"Unknown command #{command}")
 

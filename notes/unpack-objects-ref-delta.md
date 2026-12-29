@@ -181,6 +181,10 @@ git push origin master
             - stores the delta (i.e., differences / changes) from a base Git object
                 - base object itself may be a `REF_DELTA` object
                 - like a node pointing to its previous node in a linked list
+            - how is its SHA-1 hash (hexadecimal string representation) computed?
+                - = hash of its fully reconstructed non-`REF_DELTA`, non-`OFS_DELTA`, Git object's uncompressed body (binary) contents
+            - are REF_DELTA objects written as local files in dir `.git/objects`?
+                - no, they only exist as Git object entries in a Packfile
             ```
             TODO
             ```
@@ -192,24 +196,100 @@ git push origin master
 - PEDAC: Examples
     - TODO: add examples of previous command examples
 - PEDAC: Data Structures And Algorithms
+    - data structures:
+        - list of non-`REF_DELTA` Git object JSON-like representation (by `parse_packfile_undeltified()`):
+            ```
+            objects: [
+                object_N: {
+                    offset: integer,
+                    header: {
+                        type: string,
+                        size: integer,
+                        next_offset: integer,
+                        varint_bytes_count: integer,
+                    },
+                    body: {
+                        hash: string,
+                        bytes: bytes,
+                        next_offset: integer,
+                        compressed_size: integer
+                    }
+                }
+            ]
+            ```
+        - `REF_DELTA` Git object JSON-like representation (by `parse_packfile_object_header()` and `parse_packfile_ref_delta_body`):
+            ```
+            object_N: {
+                offset: integer, // TODO: verify if field is included
+                header: {
+                    type: string,
+                    size: integer,
+                    next_offset: integer,
+                    varint_bytes_count: integer,
+                },
+                body: {
+                    base_object_hash: string,   // can refer to REF_DELTA, blob, tree, or commit object
+                    base_object_size: integer,
+                    target_object_size: integer,
+                    instructions: [
+                        COPY_N: {
+                            type: string,
+                            payload_size: integer,
+                            base_offset: integer,
+                            bytes_count: integer,
+                            next_offset: integer
+                        },
+                        ADD_N: {
+                            type: string,
+                            payload_size: integer,
+                            payload: bytes,
+                            bytes_count: integer,
+                            next_offset: integer
+                        },
+                        ...
+                    ]
+                    next_offset: integer,
+                    compressed_size: integer
+                }
+            }
+            ```
     - existing helper functions and code snippets (to use, update, or reference):
         - `git_object_type(packfile_object_byte_1: bytes) -> string`
         - `parse_packfile_object_header(data: bytes, offset: integer) -> hashmap`
         - `parse_packfile_object_body(data: bytes, offset: integer, has_delta: boolean = false) -> hashmap`
             - rework or rename to `parse_packfile_undeltified_object_body()`
+        - `parse_packfile_undeltified(packfile: file) -> hashmap`
+            - move logic for recreating files of git objects (in `.git/objects/`) from Packfile into separate function
+        - `create_git_object(object_type: string, sha1_hash: string, body: bytes) -> boolean`
     - new helper functions:
         - `inflate_ref_delta_object(params: hashmap) -> hashmap`
-            - recursive method that recreates the canonical form (i.e., full representation) of a Git `REF_DELTA` object (i.e., hash + body contents)
+            - overview:
+                - method that recreates the canonical form (i.e., full representation) of a Git `REF_DELTA` object (i.e., hash + body contents)
+                - recursive (or iterative?)
+                - needed when the final reconstructed Git object doesn't exist in dir `.git/objects` and it should be created + written locally as a file
+                - base case: current Git object is not of type REF_DELTA
+                    - return its parsed hashmap representation
+                - recursive case: current Git object is of type REF_DELTA
+                    - get current object's base object's parsed hashmap representation
+                    - apply changes to it base object hashmap from current object's hashmap representation
+                    - return modified current object's hashmap representation
+                - takes array or hashmap of parsed non-delta Git object hashmaps as a parameter
+                    - parent hashmap uses SHA-1 hash string as key that points to hashmap
+                        - for `REF_DELTA` objects where their SHA-1 hash can't be computed yet, use string `base_` prefix + their base object hash as the objects' keys
+                - only needed when it's called to get the parameters to pass when calling `create_git_object()` to create / write non-delta Git objects (that don't already exist) as local binary files under dir `.git/objects`
+            - `create_git_objects(objects: array) -> boolean`
+                - TODO
         - `parse_packfile(target_path: string) -> hashmap`
             - parses 20-byte SHA1 hash of base Git object
-            - TODO
+            - WIP
         - `parse_packfile_ref_delta_body(data: bytes, offset: integer)`
-            - TODO
+            - to verify
         - `parse_ref_delta_copy(data: bytes, offset: integer) -> hashmap`
-            - TODO
+            - to verify
         - `parse_ref_delta_add(data: bytes, offset: integer) -> hashmap`
-            - TODO
+            - to verify
         - `parse_ref_delta_size(data: bytes, offset: integer) -> hashmap`
-            - TODO
+            - to verify
+        - TODO
     - if `command` is `unpack-objects <path_to_packfile>`,
         - TODO

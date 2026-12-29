@@ -6,6 +6,7 @@ import stat
 import time
 from datetime import datetime
 import io
+import copy
 
 PACKFILE_HEADER_SIZE = 12
 PACKFILE_HEADER_FIELD_SIZE = 4
@@ -406,6 +407,7 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         "varint_bytes_count": bytes_count
     }
 
+# TODO: modify to handle `REF_DELTA` objects?
 def parse_packfile_object_body(params: dict) -> dict:
     INF = float("inf")
     error_res = {
@@ -477,10 +479,34 @@ def create_git_object(object_type: str, sha1_hash: str, body: bytes) -> bool:
 
     return True
 
+def create_git_objects(objects: list[dict]) -> bool:
+    if type(objects) != list or len(objects) < 1:
+        return False
+
+    for obj in objects:
+        obj_hash = (
+            obj["body"]["hash"] if "hash" in obj["body"] else "UNKNOWN_HASH"
+        )
+        obj_type = obj["header"]["type"]
+
+        if (
+            not does_object_exist(obj_hash, obj_type) and
+            obj_type != "ref_delta" and
+            obj_type != "ofs_delta"
+        ):
+            obj_bytes = obj["body"]["bytes"]
+            did_create_obj = create_git_object(obj_type, obj_hash, obj_bytes)
+
+            # TODO: For DEBUG only
+            print(f"==> Created object with hash '{obj_hash}'? {did_create_obj}")
+
+    return True
+
+# Note: assumes Packfile has no `REF_DELTA` and `OFS_DELTA` type Git objects
 def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
     res = {
         "header": { "signature": "", "version": 0, "objects_count": 0 },
-        "objects": [],
+        "objects": {},
         "checksum": ""
     }
 
@@ -523,18 +549,7 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
             "header": object_header_dict,
             "body": object_body_dict
         }
-        res["objects"].append(object_dict)
-
-        is_object_here = does_object_exist(
-            object_body_dict["hash"], object_header_dict["type"]
-        )
-
-        if not is_object_here:
-            did_create_object = create_git_object(
-                object_header_dict["type"],
-                object_body_dict["hash"],
-                object_body_dict["bytes"]
-            )
+        res["objects"][object_body_dict["hash"]] = object_dict
 
         offset = object_body_dict["next_offset"]
 
@@ -603,6 +618,9 @@ def ref_delta_instruction_type(first_byte: bytes) -> str:
     return "COPY" if data_int >= 0b1000_0000 else "ADD"
 
 # TODO: to test
+# - verify if it handles cases when:
+#   - offset is 0
+#   - payload is 0
 def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -755,7 +773,7 @@ def parse_ref_delta_add(data: bytes, offset: int) -> dict:
 
 # TODO: to test
 # Reference: https://git-scm.com/docs/gitformat-pack
-def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
+def parse_packfile_ref_delta_body(params: dict) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
     res = {
@@ -766,6 +784,22 @@ def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
         "next_offset": INF,
         "compressed_size": INF
     }
+
+    if (
+        ("data" not in params) or
+        type(params["data"]) != bytes or
+        ("offset" not in params) or
+        type(params["offset"]) != int
+    ):
+        print(
+            "[Error] Missing 1+ parameters from list:" +
+            "data, offset"
+        )
+        print(f"Passed params:\n{params}")
+        return res
+
+    data: bytes = params["bytes"]
+    offset: int = params["offset"]
 
     if type(offset) != int or offset < 0 or offset >= DATA_LEN:
         print(f"[Error]: Offset {offset} in bytestream is out of bounds")
@@ -824,14 +858,111 @@ def parse_packfile_ref_delta_body(data: bytes, offset: int) -> dict:
     return res
 
 # TODO: to implement + test:
-def inflate_ref_delta_object(params: dict) -> dict:
+# - rebuilds the original non-REF_DELTA Git object with all the deltas / diffs
+# / changes applied to it from the intermediary daisy-chained REF_DELTA objects
+# - example cases:
+#   - commit object
+#   - blob object <- REF_DELTA object
+#   - tree object <- REF_DELTA object <- REF_DELTA object
+# - assumes `hash_to_objects` has no `OFS_DELTA` object entries
+# 
+# Pseudocode for recursive case(s):
+# - get current object's referenced base object SHA-1 hash
+# - if base object SHA is a key in `hash_to_objects`,
+#   - means base object is not a REF_DELTA object
+#   - use it to fetch the associated hashmap
+# - else,
+#   - means base object is a REF_DELTA object
+#   - call function itself recursively to get base object's parsed hashmap
+# - create target object as templated empty hashmap to build
+# - for each delta instruction in current object,
+#   - if ADD instruction,
+#       - add sized raw bytes to target object
+#   - else if COPY instruction,
+#       - copy raw bytes from base object at offset up to size to target
+#       object
+# - return modified target object
+def inflate_ref_delta_object(hash_to_objects: dict, object_dict: dict) -> dict:
+    INF = float("inf")
+    if type(hash_to_objects) != dict or type(object_dict) != dict:
+        print(
+            "[Error] Missing 1+ parameters from list:" +
+            "hash_to_objects, object_dict"
+        )
+        print(f"Passed params:\n{params}")
+        return {
+            "offset": INF,
+            "header": {
+                "type": "INVALID_OBJECT_TYPE",
+                "size": INF,
+                "next_offset": INF,
+                "varint_bytes_count": INF
+            },
+            "body": {}
+        }
+
+    # Base case: object is not a REF_DELTA
+    object_type: str = object_dict["header"]["type"]
+    if object_type != "ref_delta":
+        return object_dict
+
+    base_object_dict: dict = {}
+    base_object_hash = object_dict["body"]["base_object_hash"]
+
+    # Base case: object's base object is not a REF_DELTA
+    # Note: REF_DELTA object entries in `hash_to_objects` are linked to keys
+    # in the string format `offset-<packfile_offset>`
+    if base_object_hash in hash_to_objects:
+        base_object_dict = hash_to_objects[base_object_hash]
+        target_object_dict = copy.deepcopy(base_object_dict)
+        target_object_body_bytes = b''
+
+        for instruction in object_dict["body"]["instructions"]:
+            payload_bytes: bytes = b''
+
+            if instruction["type"] == "ADD":
+                payload_bytes = instruction["payload"]
+            elif instruction["type"] == "COPY":
+                base_object_bytes = base_object_dict["body"]["bytes"]
+                payload_size = instruction["payload_size"]
+                base_offset = instruction["base_offset"]
+                payload_bytes = base_object_bytes[
+                    base_offset:base_offset + payload_size
+                ]
+
+            target_object_body_bytes += payload_bytes
+
+        target_object_type = target_object_dict["header"]["type"]
+        target_object_header_bytes = (
+            f"{target_object_type} {len(target_object_body_bytes)}\0".encode()
+        )
+        target_object_dict["body"]["bytes"] = (
+            target_object_header_bytes + target_object_body_bytes
+        )
+        target_object_dict["body"]["hash"] = hashlib.sha1(
+            target_object_dict["body"]["bytes"]
+        ).hexdigest()
+
+        return target_object_dict
+
+    # TODO: Recursive case: object's base object is a REF_DELTA
+    # - how to get object's REF_DELTA base object??
+    #   - can get base object's SHA-1 hash, but hash is not in `hash_to_objects`
+    #   - base object is in `hash_to_objects`, but it's indexed by its offset
+    #   - object points to its base object via base object's SHA-1 hash
+    #
+    # base_object_dict = inflate_ref_delta_object(
+    #     hash_to_objects, new_object_dict
+    # )
+
     return {}
 
-# TODO: modify copied function below + test:
+# TODO: to test:
+# Note: assumes no `OFS_DELTA` objects are in Packfile
 def parse_packfile(packfile: io.BufferedReader) -> dict:
     res = {
         "header": { "signature": "", "version": 0, "objects_count": 0 },
-        "objects": [],
+        "objects": {},
         "checksum": ""
     }
 
@@ -872,7 +1003,6 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
         object_body_dict = {}
 
         if object_header_dict["type"] == "ref_delta":
-            # TODO: implement
             object_body_dict = parse_packfile_ref_delta_body(object_body_params)
         else:
             object_body_dict = parse_packfile_object_body(object_body_params)
@@ -882,22 +1012,11 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
             "header": object_header_dict,
             "body": object_body_dict
         }
-        res["objects"].append(object_dict)
 
-        # is_object_here = does_object_exist(
-        #     object_body_dict["hash"], object_header_dict["type"]
-        # )
-
-        # if object_header_dict["type"] == "ref_delta":
-        #     # TODO: to implement
-        #     object_body_dict = inflate_ref_delta_object(object_body_params)
-
-        # if not is_object_here:
-        #     did_create_object = create_git_object(
-        #         object_header_dict["type"],
-        #         object_body_dict["hash"],
-        #         object_body_dict["bytes"]
-        #     )
+        if object_header_dict["type"] == "ref_delta":
+            res["objects"][f"offset-{offset}"] = object_dict
+        else:
+            res["objects"][object_body_dict["hash"]] = object_dict
 
         offset = object_body_dict["next_offset"]
 
@@ -1000,7 +1119,7 @@ def main():
         )
 
         print(new_commit_sha)
-    # Note: not needed to pass challenge
+    # Note: command is not needed explicitly to pass challenge
     elif command == "checkout-empty":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -1015,7 +1134,7 @@ def main():
             print(f"[Error] Object with hash '{commit_sha}' does not exist")
             return
         checkout_empty(commit_sha)
-    # Note: not needed to pass challenge
+    # Note: command is not needed explicitly to pass challenge
     elif command == "unpack-objects-undeltified":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -1028,12 +1147,14 @@ def main():
 
         packfile: io.BufferedReader = open(packfile_path, "rb")
         packfile_dict = parse_packfile_undeltified(packfile)
+        create_git_objects(packfile_dict["objects"].values())
+
         print("==> Packfile:")
         print(f"Header:\n{packfile_dict["header"]}")
-        for object_dict in packfile_dict["objects"]:
+        for object_dict in packfile_dict["objects"].values():
             print(f"Object:\n{object_dict}")
         print(f"Checksum:\n{packfile_dict["checksum"]}")
-    # Note: not needed to pass challenge
+    # Note: command is not needed explicitly to pass challenge
     elif command == "unpack-objects":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -1047,12 +1168,15 @@ def main():
         packfile: io.BufferedReader = open(packfile_path, "rb")
 
         # TODO: to test
-        # packfile_dict = parse_packfile(packfile)
-        # print("==> Packfile:")
-        # print(f"Header:\n{packfile_dict["header"]}")
-        # for object_dict in packfile_dict["objects"]:
-        #     print(f"Object:\n{object_dict}")
-        # print(f"Checksum:\n{packfile_dict["checksum"]}")
+        packfile_dict = parse_packfile(packfile)
+
+        # create_git_objects(packfile_dict["objects"].values())
+
+        print("==> Packfile:")
+        print(f"Header:\n{packfile_dict["header"]}")
+        for object_dict in packfile_dict["objects"].values():
+            print(f"Object:\n{object_dict}")
+        print(f"Checksum:\n{packfile_dict["checksum"]}")
     else:
         raise RuntimeError(f"Unknown command #{command}")
 

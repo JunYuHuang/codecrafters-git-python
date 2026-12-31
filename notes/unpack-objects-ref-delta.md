@@ -193,6 +193,10 @@ git push origin master
             - TODO
         - ADD (i.e., insert) instructions (bytes)
             - TODO
+    - misc
+        - object identity != Packfile representation
+        - REF_DELTA references object IDs (i.e., SHA-1 hashes in hexadecimal), not Packfile offsets
+        - separate raw object contents from canonical Git object serializations
 - PEDAC: Examples
     - TODO: add examples of previous command examples
 - PEDAC: Data Structures And Algorithms
@@ -228,7 +232,7 @@ git push origin master
                     varint_bytes_count: integer,
                 },
                 body: {
-                    base_object_hash: string,   // can refer to REF_DELTA, blob, tree, or commit object
+                    base_object_hash: string,   // refers to blob, tree, or commit object
                     base_object_size: integer,
                     target_object_size: integer,
                     instructions: [
@@ -257,12 +261,14 @@ git push origin master
         - `git_object_type(packfile_object_byte_1: bytes) -> string`
         - `parse_packfile_object_header(data: bytes, offset: integer) -> hashmap`
         - `parse_packfile_object_body(data: bytes, offset: integer, has_delta: boolean = false) -> hashmap`
-            - rework or rename to `parse_packfile_undeltified_object_body()`
+            - in `REF_DELTA` objects, offsets in `COPY` delta instructions apply to raw bytes after the object header in the object contents (i.e., offset 0 starts directly after the `blob <size>\0` byte header in a blob object)
+                - my current implementation assumes the offset includes the object header bytes
+            - TODO: fix
         - `parse_packfile_undeltified(packfile: file) -> hashmap`
             - move logic for recreating files of git objects (in `.git/objects/`) from Packfile into separate function
         - `create_git_object(object_type: string, sha1_hash: string, body: bytes) -> boolean`
     - new helper functions:
-        - `inflate_ref_delta_object(params: hashmap) -> hashmap`
+        - `inflate_ref_delta_object(hash_to_objects: hashmap, object_hash: string, object_packfile_offset: integer) -> hashmap`
             - overview:
                 - method that recreates the canonical form (i.e., full representation) of a Git `REF_DELTA` object (i.e., hash + body contents)
                 - recursive (or iterative?)
@@ -277,19 +283,42 @@ git push origin master
                     - parent hashmap uses SHA-1 hash string as key that points to hashmap
                         - for `REF_DELTA` objects where their SHA-1 hash can't be computed yet, use string `base_` prefix + their base object hash as the objects' keys
                 - only needed when it's called to get the parameters to pass when calling `create_git_object()` to create / write non-delta Git objects (that don't already exist) as local binary files under dir `.git/objects`
-            - `create_git_objects(objects: array) -> boolean`
-                - TODO
+            - TODO: to fix
+                - determine base object's real Git object type? (to verify)
+                - don't need recursion (fixed)
+                - maybe use dequeue / queue for processing unresolved REF_DELTA objects until none remain? (to verify)
+        - `create_git_objects(objects: array) -> boolean`
+            - TODO
         - `parse_packfile(target_path: string) -> hashmap`
             - parses 20-byte SHA1 hash of base Git object
-            - WIP
+            - TODO: to fix
+                - store unresolved / deflated REF_DELTA objects in a collection separate from resolved non-`REF_DELTA` objects
         - `parse_packfile_ref_delta_body(data: bytes, offset: integer)`
-            - to verify
+            - TODO: to fix
+                - line 778 (fixed)
+                - line 801 (fixed)
+                - 20-byte SHA-1 that refers to base object hash are raw binary bytes, not UTF-8 text
+                    - convert to hexadecimal string (verify fix)
+                - verify return values of 2 `parse_ref_delta_size()` function calls
         - `parse_ref_delta_copy(data: bytes, offset: integer) -> hashmap`
-            - to verify
+            - TODO: to fix
+                - omitted bytes don't simply take up 0's in bytes?
+                - edge cases:
+                    - `0x80` 1-byte COPY instruction (to verify)
+                    - when offset is 0 (to verify)
+                    - when payload (size) is 0 (to verify)
+                    - optional bytes (to verify)
+                    - byte consumption (to verify)
         - `parse_ref_delta_add(data: bytes, offset: integer) -> hashmap`
-            - to verify
+            - TODO: to fix
+                - edge cases:
+                    - length / size must be != 0 (to verify)
+                    - instruction byte `0b0000_0000` is reserved (to verify)
+                    - specified bytes must actually exist in byte stream (to verify)
+                - literal data instructions (to verify)
         - `parse_ref_delta_size(data: bytes, offset: integer) -> hashmap`
-            - to verify
+            - TODO: to verify
+                - base + target object size in REF_DELTA object in Packfile (to verify)
         - TODO
     - if `command` is `unpack-objects <path_to_packfile>`,
         - TODO

@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 import io
 import copy
+import collections.deque
 
 PACKFILE_HEADER_SIZE = 12
 PACKFILE_HEADER_FIELD_SIZE = 4
@@ -407,7 +408,6 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         "varint_bytes_count": bytes_count
     }
 
-# TODO: modify to handle `REF_DELTA` objects?
 def parse_packfile_object_body(params: dict) -> dict:
     INF = float("inf")
     error_res = {
@@ -497,7 +497,7 @@ def create_git_objects(objects: list[dict]) -> bool:
             obj_bytes = obj["body"]["bytes"]
             did_create_obj = create_git_object(obj_type, obj_hash, obj_bytes)
 
-            # TODO: For DEBUG only
+            # DEBUG only
             print(f"==> Created object with hash '{obj_hash}'? {did_create_obj}")
 
     return True
@@ -653,9 +653,15 @@ def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
     #   varint offset
     #   - 0 -> unset / ignore the `nth`-positioned offset byte when composing
     #   the varint offset
-    first_byte_int = int.from_bytes(data[offset:offset + 1], byteorder="big")
-    msb_int: int = first_byte_int >> 7
+    first_byte_int: int = data[offset]
+    if first_byte_int == 0b0000_0000:
+        print(
+            f"[Error] Byte '{data[offset:offset + 1]}' is a non-implemented" +
+            "reserved delta instruction"
+        )
+        return res
 
+    msb_int: int = first_byte_int >> 7
     if msb_int == 0:
         print(
             f"[Error] Byte '{data[offset:offset + 1]}' is not the first byte" +
@@ -700,7 +706,7 @@ def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
         else:
             base_offset = base_offset | (0b0000_0000 << shift_bits)
 
-        offset += 8
+        shift_bits += 8
         offset += 1
 
     res["base_offset"] = base_offset
@@ -717,7 +723,7 @@ def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
         else:
             payload_size = payload_size | (0b0000_0000 << shift_bits)
 
-        offset += 8
+        shift_bits += 8
         offset += 1
 
     res["payload_size"] = payload_size
@@ -748,9 +754,15 @@ def parse_ref_delta_add(data: bytes, offset: int) -> dict:
     #   - 1 -> is REF_DELTA COPY instruction
     #   - 0 -> is REF_DELTA ADD instruction
     # - `s` = Bits that represent the (payload) size integer
-    first_byte_int = int.from_bytes(data[offset:offset + 1], byteorder="big")
-    msb_int: int = first_byte_int >> 7
+    first_byte_int = data[offset]
+    if first_byte_int == 0b0000_0000:
+        print(
+            f"[Error] Byte '{data[offset:offset + 1]}' is a non-implemented" +
+            "reserved delta instruction"
+        )
+        return res
 
+    msb_int: int = first_byte_int >> 7
     if msb_int == 1:
         print(
             f"[Error] Byte '{data[offset:offset + 1]}' is not the first byte" +
@@ -759,6 +771,10 @@ def parse_ref_delta_add(data: bytes, offset: int) -> dict:
         return res
 
     payload_size: int = first_byte_int & 0b0111_1111
+    if payload_size == 0:
+        print("[Error] REF_DELTA ADD instruction (payload) size cannot be 0")
+        return res
+
     offset += 1
     payload_bytes: bytes = b''
     if payload_size > 0:
@@ -775,7 +791,6 @@ def parse_ref_delta_add(data: bytes, offset: int) -> dict:
 # Reference: https://git-scm.com/docs/gitformat-pack
 def parse_packfile_ref_delta_body(params: dict) -> dict:
     INF = float("inf")
-    DATA_LEN = len(data)
     res = {
         "base_object_hash": "",
         "base_object_size": INF,
@@ -798,14 +813,15 @@ def parse_packfile_ref_delta_body(params: dict) -> dict:
         print(f"Passed params:\n{params}")
         return res
 
-    data: bytes = params["bytes"]
+    data: bytes = params["data"]
     offset: int = params["offset"]
+    DATA_LEN = len(data)
 
     if type(offset) != int or offset < 0 or offset >= DATA_LEN:
         print(f"[Error]: Offset {offset} in bytestream is out of bounds")
         return res
 
-    res["base_object_hash"] = data[offset:offset + 20].decode()
+    res["base_object_hash"] = hashlib.sha1(data[offset:offset + 20]).digest().hex()
     offset += 20
 
     # Decompress rest of REF_DELTA body with zlib
@@ -857,108 +873,74 @@ def parse_packfile_ref_delta_body(params: dict) -> dict:
 
     return res
 
-# TODO: to implement + test:
-# - rebuilds the original non-REF_DELTA Git object with all the deltas / diffs
-# / changes applied to it from the intermediary daisy-chained REF_DELTA objects
-# - example cases:
-#   - commit object
-#   - blob object <- REF_DELTA object
-#   - tree object <- REF_DELTA object <- REF_DELTA object
-# - assumes `hash_to_objects` has no `OFS_DELTA` object entries
-# 
-# Pseudocode for recursive case(s):
-# - get current object's referenced base object SHA-1 hash
-# - if base object SHA is a key in `hash_to_objects`,
-#   - means base object is not a REF_DELTA object
-#   - use it to fetch the associated hashmap
-# - else,
-#   - means base object is a REF_DELTA object
-#   - call function itself recursively to get base object's parsed hashmap
-# - create target object as templated empty hashmap to build
-# - for each delta instruction in current object,
-#   - if ADD instruction,
-#       - add sized raw bytes to target object
-#   - else if COPY instruction,
-#       - copy raw bytes from base object at offset up to size to target
-#       object
-# - return modified target object
+# TODO: to test
+# Rebuilds a non-REF_DELTA object from a REF_DELTA + a non-REF_DELTA
+# Assumes `hash_to_objects` has non-delta object entries only
+# Example cases:
+# - commit object
+# - tree object <- REF_DELTA object
+# - blob object <- blob object (created from REF_DELTA) <- REF_DELTA object
 def inflate_ref_delta_object(hash_to_objects: dict, object_dict: dict) -> dict:
-    INF = float("inf")
     if type(hash_to_objects) != dict or type(object_dict) != dict:
         print(
             "[Error] Missing 1+ parameters from list:" +
             "hash_to_objects, object_dict"
         )
         print(f"Passed params:\n{params}")
-        return {
-            "offset": INF,
-            "header": {
-                "type": "INVALID_OBJECT_TYPE",
-                "size": INF,
-                "next_offset": INF,
-                "varint_bytes_count": INF
-            },
-            "body": {}
-        }
+        return {}
 
-    # Base case: object is not a REF_DELTA
     object_type: str = object_dict["header"]["type"]
     if object_type != "ref_delta":
-        return object_dict
+        print(f"[Error] Cannot inflate non-REF_DELTA object '{object_dict}'")
+        return {}
 
-    base_object_dict: dict = {}
-    base_object_hash = object_dict["body"]["base_object_hash"]
-
-    # Base case: object's base object is not a REF_DELTA
-    # Note: REF_DELTA object entries in `hash_to_objects` are linked to keys
-    # in the string format `offset-<packfile_offset>`
-    if base_object_hash in hash_to_objects:
-        base_object_dict = hash_to_objects[base_object_hash]
-        target_object_dict = copy.deepcopy(base_object_dict)
-        target_object_body_bytes = b''
-
-        for instruction in object_dict["body"]["instructions"]:
-            payload_bytes: bytes = b''
-
-            if instruction["type"] == "ADD":
-                payload_bytes = instruction["payload"]
-            elif instruction["type"] == "COPY":
-                base_object_bytes = base_object_dict["body"]["bytes"]
-                payload_size = instruction["payload_size"]
-                base_offset = instruction["base_offset"]
-                payload_bytes = base_object_bytes[
-                    base_offset:base_offset + payload_size
-                ]
-
-            target_object_body_bytes += payload_bytes
-
-        target_object_type = target_object_dict["header"]["type"]
-        target_object_header_bytes = (
-            f"{target_object_type} {len(target_object_body_bytes)}\0".encode()
+    base_object_hash: str = object_dict["body"]["base_object_hash"]
+    if base_object_hash not in hash_to_objects:
+        print(
+            f"[Error] Base object of '{object_dict}' with hash " +
+            f"'{base_object_hash}' does not exist"
         )
-        target_object_dict["body"]["bytes"] = (
-            target_object_header_bytes + target_object_body_bytes
-        )
-        target_object_dict["body"]["hash"] = hashlib.sha1(
-            target_object_dict["body"]["bytes"]
-        ).hexdigest()
+        return {}
 
-        return target_object_dict
+    base_object_dict = hash_to_objects[base_object_hash]
+    target_object_dict = copy.deepcopy(base_object_dict)
+    target_object_body_bytes = b''
 
-    # TODO: Recursive case: object's base object is a REF_DELTA
-    # - how to get object's REF_DELTA base object??
-    #   - can get base object's SHA-1 hash, but hash is not in `hash_to_objects`
-    #   - base object is in `hash_to_objects`, but it's indexed by its offset
-    #   - object points to its base object via base object's SHA-1 hash
-    #
-    # base_object_dict = inflate_ref_delta_object(
-    #     hash_to_objects, new_object_dict
-    # )
+    for instruction in object_dict["body"]["instructions"]:
+        payload_bytes: bytes = b''
 
-    return {}
+        if instruction["type"] == "ADD":
+            payload_bytes = instruction["payload"]
+        elif instruction["type"] == "COPY":
+            base_object_bytes = base_object_dict["body"]["bytes"]
+            base_object_header_end = base_object_bytes.find(b'\0')
+            base_object_body_bytes = base_object_bytes[base_object_header_end + 1:]
+            payload_size = instruction["payload_size"]
+            base_offset = instruction["base_offset"]
+            payload_bytes = base_object_body_bytes[
+                base_offset:base_offset + payload_size
+            ]
 
-# TODO: to test:
-# Note: assumes no `OFS_DELTA` objects are in Packfile
+        target_object_body_bytes += payload_bytes
+
+    target_object_type = target_object_dict["header"]["type"]
+    target_object_header_bytes = (
+        f"{target_object_type} {len(target_object_body_bytes)}\0".encode()
+    )
+    target_object_dict["body"]["bytes"] = (
+        target_object_header_bytes + target_object_body_bytes
+    )
+    target_object_hash = hashlib.sha1(
+        target_object_dict["body"]["bytes"]
+    ).hexdigest()
+    target_object_dict["body"]["hash"] = target_object_hash
+
+    hash_to_objects[target_object_hash] = target_object_dict
+
+    return target_object_dict
+
+# TODO: to test
+# Assumes no `OFS_DELTA` objects are in Packfile
 def parse_packfile(packfile: io.BufferedReader) -> dict:
     res = {
         "header": { "signature": "", "version": 0, "objects_count": 0 },
@@ -988,6 +970,7 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
     packfile_bytes: bytes = packfile.read()
     offset = PACKFILE_HEADER_SIZE
     checksum_start = len(packfile_bytes) - 20
+    ref_delta_objects: list[dict] = []
 
     while offset < checksum_start:
         object_header_dict = parse_packfile_object_header(
@@ -1004,7 +987,7 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
 
         if object_header_dict["type"] == "ref_delta":
             object_body_dict = parse_packfile_ref_delta_body(object_body_params)
-        else:
+        else if object_header_dict["type"] != "ofs_delta":
             object_body_dict = parse_packfile_object_body(object_body_params)
 
         object_dict = {
@@ -1014,11 +997,27 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
         }
 
         if object_header_dict["type"] == "ref_delta":
-            res["objects"][f"offset-{offset}"] = object_dict
+            ref_delta_objects.append(object_dict)
         else:
             res["objects"][object_body_dict["hash"]] = object_dict
 
         offset = object_body_dict["next_offset"]
+
+    # Resolve / inflate / rebuild REF_DELTA's into non-REF_DELTA objects
+    while len(ref_delta_objects) > 0:
+        ref_delta_dict: dict = ref_delta_objects.popleft()
+        base_object_hash: str = ref_delta_dict["body"]["base_object_hash"]
+
+        if base_object_hash not in res["objects"]:
+            ref_delta_objects.append(ref_delta_dict)
+            continue
+
+        base_object_dict: dict = res["objects"][base_object_hash]
+        target_object_dict = inflate_ref_delta_object(
+            res["objects"], ref_delta_dict
+        )
+        target_object_sha = target_object_dict["body"]["hash"]
+        res["objects"][target_object_sha] = target_object_sha
 
     # Read Packfile SHA-1 checksum trailer
     res["checksum"] = packfile_bytes[checksum_start:].hex()
@@ -1166,10 +1165,7 @@ def main():
             return
             
         packfile: io.BufferedReader = open(packfile_path, "rb")
-
-        # TODO: to test
         packfile_dict = parse_packfile(packfile)
-
         # create_git_objects(packfile_dict["objects"].values())
 
         print("==> Packfile:")

@@ -181,3 +181,4 @@ test_clone_repo/
 
 # Custom ignores
 notes/template.md
+ignored/

@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 import io
 import copy
-import collections.deque
+from collections import deque
 
 PACKFILE_HEADER_SIZE = 12
 PACKFILE_HEADER_FIELD_SIZE = 4
@@ -401,6 +401,9 @@ def parse_packfile_object_header(data: bytes, offset: int) -> dict:
         bytes_count += 1
         offset += 1
 
+    # `varint` size excludes header bytes in a Git object's canonical form.
+    # E.g., `blob <size>\0` bytes are excluded from a blob object's `varint` size
+
     return {
         "type": object_type,
         "size": varint,
@@ -480,7 +483,7 @@ def create_git_object(object_type: str, sha1_hash: str, body: bytes) -> bool:
     return True
 
 def create_git_objects(objects: list[dict]) -> bool:
-    if type(objects) != list or len(objects) < 1:
+    if len(objects) < 1:
         return False
 
     for obj in objects:
@@ -496,9 +499,6 @@ def create_git_objects(objects: list[dict]) -> bool:
         ):
             obj_bytes = obj["body"]["bytes"]
             did_create_obj = create_git_object(obj_type, obj_hash, obj_bytes)
-
-            # DEBUG only
-            print(f"==> Created object with hash '{obj_hash}'? {did_create_obj}")
 
     return True
 
@@ -558,7 +558,6 @@ def parse_packfile_undeltified(packfile: io.BufferedReader) -> dict:
 
     return res
 
-# TODO: to test
 def parse_ref_delta_size(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -605,7 +604,6 @@ def parse_ref_delta_size(data: bytes, offset: int) -> dict:
         "next_offset": offset
     }
 
-# TODO: to test
 def ref_delta_instruction_type(first_byte: bytes) -> str:
     if type(first_byte) != bytes or len(first_byte) != 1:
         print(
@@ -615,12 +613,15 @@ def ref_delta_instruction_type(first_byte: bytes) -> str:
         return "INVALID_INSTRUCTION_TYPE"
 
     data_int = int.from_bytes(first_byte, byteorder="big")
+    if data_int == 0b0000_0000:
+        print(
+            "[Error] Reserved REF_DELTA instruction: " +
+            f"'{first_byte}'"
+        )
+        return "RESERVED_INSTRUCTION_TYPE"
+
     return "COPY" if data_int >= 0b1000_0000 else "ADD"
 
-# TODO: to test
-# - verify if it handles cases when:
-#   - offset is 0
-#   - payload is 0
 def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -669,42 +670,42 @@ def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
         )
         return res
 
-    # Size byte positions are normalized to `offset`-based positions in `data`
+    # Size byte positions are 1-indexed `s<index>` in the first byte's bits:
+    # 1 s3 s2 s1 o4 o3 o2 o1
     MAX_SIZE_BYTES = 3
     MAX_OFFSET_BYTES = 4
-    kept_size_byte_positions = set()
+    kept_size_byte_positions: list[int] = []
     payload_size_bits_int = (first_byte_int >> MAX_OFFSET_BYTES) & 0b0000_0111
     for pos in range(MAX_SIZE_BYTES):
         should_keep_byte = (payload_size_bits_int & 0b0000_0001) == 1
         if should_keep_byte:
-            normalized_pos = (pos + 1) + MAX_OFFSET_BYTES + offset
-            kept_size_byte_positions.add(normalized_pos)
+            kept_size_byte_positions.append(pos + 1)
         payload_size_bits_int = payload_size_bits_int >> 1
 
-    # Offset byte positions are normalized to `offset`-based positions in `data`
-    kept_offset_byte_positions = set()
+    # Offset byte positions are 1-indexed `o<index>` in the first byte's bits:
+    # 1 s3 s2 s1 o4 o3 o2 o1
+    kept_offset_byte_positions: list[int] = []
     base_offset_bits_int = first_byte_int & 0b0000_1111
     for pos in range(MAX_OFFSET_BYTES):
         should_keep_byte = (base_offset_bits_int & 0b0000_0001) == 1
         if should_keep_byte:
-            normalized_pos = (pos + 1) + offset
-            kept_offset_byte_positions.add(normalized_pos)
+            kept_offset_byte_positions.append(pos + 1)
         base_offset_bits_int = base_offset_bits_int >> 1
 
     # Read offset varint from kept offset bytes with little-endian byte encoding
-    last_offset_byte_pos = offset + MAX_OFFSET_BYTES
-    last_size_byte_pos = offset + MAX_OFFSET_BYTES + MAX_SIZE_BYTES
     offset += 1
     base_offset = 0
     shift_bits = 0
 
-    while offset <= last_offset_byte_pos:
+    for offset_byte_pos in kept_offset_byte_positions:
         byte_int: int = data[offset]
 
-        if offset in kept_offset_byte_positions:
-            base_offset = base_offset | (byte_int << shift_bits)
-        else:
-            base_offset = base_offset | (0b0000_0000 << shift_bits)
+        # Add prefix 0 bits to maintain original bit positions in offset bytes
+        bits_to_shift = (offset_byte_pos - 1) * 8
+        while shift_bits < bits_to_shift:
+            shift_bits += 8
+
+        base_offset = base_offset | (byte_int << shift_bits)
 
         shift_bits += 8
         offset += 1
@@ -715,24 +716,31 @@ def parse_ref_delta_copy(data: bytes, offset: int) -> dict:
     payload_size = 0
     shift_bits = 0
 
-    while offset <= last_size_byte_pos:
+    for size_byte_pos in kept_size_byte_positions:
         byte_int: int = data[offset]
 
-        if offset in kept_size_byte_positions:
-            payload_size = payload_size | (byte_int << shift_bits)
-        else:
-            payload_size = payload_size | (0b0000_0000 << shift_bits)
+        # Add prefix 0 bits to maintain original bit positions in size bytes
+        bits_to_shift = (size_byte_pos - 1) * 8
+        while shift_bits < bits_to_shift:
+            shift_bits += 8
+
+        payload_size = payload_size | (byte_int << shift_bits)
 
         shift_bits += 8
         offset += 1
 
-    res["payload_size"] = payload_size
-    res["bytes_count"] = 8
+    # Per the docs (https://git-scm.com/docs/gitformat-pack), size becomes
+    # 0x10000 (65,536) if it is 0
+    res["payload_size"] = payload_size if payload_size != 0 else 65_536
+
+    res["bytes_count"] = (
+        1 + len(kept_offset_byte_positions) + len(kept_size_byte_positions)
+    )
+
     res["next_offset"] = offset
 
     return res
 
-# TODO: to test
 def parse_ref_delta_add(data: bytes, offset: int) -> dict:
     INF = float("inf")
     DATA_LEN = len(data)
@@ -787,7 +795,6 @@ def parse_ref_delta_add(data: bytes, offset: int) -> dict:
 
     return res
 
-# TODO: to test
 # Reference: https://git-scm.com/docs/gitformat-pack
 def parse_packfile_ref_delta_body(params: dict) -> dict:
     INF = float("inf")
@@ -821,7 +828,7 @@ def parse_packfile_ref_delta_body(params: dict) -> dict:
         print(f"[Error]: Offset {offset} in bytestream is out of bounds")
         return res
 
-    res["base_object_hash"] = hashlib.sha1(data[offset:offset + 20]).digest().hex()
+    res["base_object_hash"] = data[offset:offset + 20].hex()
     offset += 20
 
     # Decompress rest of REF_DELTA body with zlib
@@ -873,7 +880,6 @@ def parse_packfile_ref_delta_body(params: dict) -> dict:
 
     return res
 
-# TODO: to test
 # Rebuilds a non-REF_DELTA object from a REF_DELTA + a non-REF_DELTA
 # Assumes `hash_to_objects` has non-delta object entries only
 # Example cases:
@@ -904,6 +910,19 @@ def inflate_ref_delta_object(hash_to_objects: dict, object_dict: dict) -> dict:
 
     base_object_dict = hash_to_objects[base_object_hash]
     target_object_dict = copy.deepcopy(base_object_dict)
+
+    # Update relevant key-value entries in `target_object_dict`:
+    target_object_dict["offset"] = object_dict["offset"]
+    target_object_dict["header"]["size"] = object_dict["body"]["target_object_size"]
+
+    # Skip updating these fields in `target_object_dict` because they don't matter when rebuilding
+    # a non-REF_DELTA object:
+    # - `target_object_dict["header"]["next_offset"]`
+    # - `target_object_dict["header"]["varint_bytes_count"]`
+
+    # Mark compressed size as -1 because we don't want to give a false number, but it doesn' matter
+    target_object_dict["body"]["compressed_size"] = -1
+
     target_object_body_bytes = b''
 
     for instruction in object_dict["body"]["instructions"]:
@@ -939,7 +958,6 @@ def inflate_ref_delta_object(hash_to_objects: dict, object_dict: dict) -> dict:
 
     return target_object_dict
 
-# TODO: to test
 # Assumes no `OFS_DELTA` objects are in Packfile
 def parse_packfile(packfile: io.BufferedReader) -> dict:
     res = {
@@ -970,7 +988,7 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
     packfile_bytes: bytes = packfile.read()
     offset = PACKFILE_HEADER_SIZE
     checksum_start = len(packfile_bytes) - 20
-    ref_delta_objects: list[dict] = []
+    ref_delta_objects: list[dict] = deque([])
 
     while offset < checksum_start:
         object_header_dict = parse_packfile_object_header(
@@ -987,7 +1005,7 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
 
         if object_header_dict["type"] == "ref_delta":
             object_body_dict = parse_packfile_ref_delta_body(object_body_params)
-        else if object_header_dict["type"] != "ofs_delta":
+        elif object_header_dict["type"] != "ofs_delta":
             object_body_dict = parse_packfile_object_body(object_body_params)
 
         object_dict = {
@@ -1017,7 +1035,7 @@ def parse_packfile(packfile: io.BufferedReader) -> dict:
             res["objects"], ref_delta_dict
         )
         target_object_sha = target_object_dict["body"]["hash"]
-        res["objects"][target_object_sha] = target_object_sha
+        res["objects"][target_object_sha] = target_object_dict
 
     # Read Packfile SHA-1 checksum trailer
     res["checksum"] = packfile_bytes[checksum_start:].hex()
@@ -1118,7 +1136,7 @@ def main():
         )
 
         print(new_commit_sha)
-    # Note: command is not needed explicitly to pass challenge
+    # Note: command is not explicitly needed to pass challenge
     elif command == "checkout-empty":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -1133,7 +1151,7 @@ def main():
             print(f"[Error] Object with hash '{commit_sha}' does not exist")
             return
         checkout_empty(commit_sha)
-    # Note: command is not needed explicitly to pass challenge
+    # Note: command is not explicitly needed to pass challenge
     elif command == "unpack-objects-undeltified":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
@@ -1153,11 +1171,11 @@ def main():
         for object_dict in packfile_dict["objects"].values():
             print(f"Object:\n{object_dict}")
         print(f"Checksum:\n{packfile_dict["checksum"]}")
-    # Note: command is not needed explicitly to pass challenge
+    # Note: command is not explicitly needed to pass challenge
     elif command == "unpack-objects":
         passed_args_count = len(sys.argv)
         if passed_args_count != 3:
-            print("[Error] Usage: unpack-objects-undeltified <path_to_packfile>")
+            print("[Error] Usage: unpack-objects <path_to_packfile>")
             return
         packfile_path = sys.argv[-1]
         if not os.path.exists(packfile_path):
@@ -1166,10 +1184,11 @@ def main():
             
         packfile: io.BufferedReader = open(packfile_path, "rb")
         packfile_dict = parse_packfile(packfile)
-        # create_git_objects(packfile_dict["objects"].values())
+        create_git_objects(packfile_dict["objects"].values())
 
         print("==> Packfile:")
         print(f"Header:\n{packfile_dict["header"]}")
+        print("Non-Delta Objects:")
         for object_dict in packfile_dict["objects"].values():
             print(f"Object:\n{object_dict}")
         print(f"Checksum:\n{packfile_dict["checksum"]}")

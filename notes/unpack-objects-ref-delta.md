@@ -301,6 +301,10 @@ git push origin master
                     - convert to hexadecimal string (verify fix)
                 - verify return values of 2 `parse_ref_delta_size()` function calls
         - `parse_ref_delta_copy(data: bytes, offset: integer) -> hashmap`
+            - pseudocode
+                - store set / marked / kept bits as 1-indexed integers in array
+                - track / count current bits shifted when building the multi-byte little-endian integer
+                    - because need to maintain original bit positions / order of set offset + size bytes
             - TODO: to fix
                 - omitted bytes don't simply take up 0's in bytes?
                 - edge cases:

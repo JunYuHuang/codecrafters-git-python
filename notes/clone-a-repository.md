@@ -72,8 +72,8 @@ git push origin master
                 - modify to use bitwise operators for parsing individual bits in each byte
     - completed sub-stages / commands:
         - [x] `git checkout-empty <commit_sha>`
-        - [ ] `git unpack-objects` (undeltified)
-        - [ ] `git unpack-objects` (`REF_DELTA`)
+        - [x] `git unpack-objects` (undeltified)
+        - [x] `git unpack-objects` (`REF_DELTA`)
         - [ ] `git ls-remote <url> HEAD`
         - [ ] `git clone <url> <dir>`
 - PEDAC: Examples
